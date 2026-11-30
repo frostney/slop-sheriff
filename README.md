@@ -77,7 +77,7 @@ fail closed.
 
 ```yaml
 model: openai/gpt-6.2-sol
-agents: moonshotai/kimi-k3.1-pro
+agents: anthropic/claude-opus-5.5
 profile: balanced
 blocking: false
 personality: true
@@ -90,7 +90,7 @@ publicRoots:
 `model` defaults to this ordered AI Gateway fallback chain:
 
 - `openai/gpt-6.2-sol`
-- `moonshotai/kimi-k3.1-pro`
+- `openai/gpt-6.1-sol`
 - `anthropic/claude-opus-5.5`
 
 Any currently listed AI Gateway language model with tool use is accepted;
@@ -103,10 +103,10 @@ reasoning and can be overridden like the axes:
 ```yaml
 model: openai/gpt-6.2-sol, anthropic/claude-opus-5.5
 agents:
-  deduplication: moonshotai/kimi-k3.1-pro, openai/gpt-6.2-sol
+  deduplication: anthropic/claude-opus-5.5, openai/gpt-6.2-sol
   claim-and-specification: anthropic/claude-opus-5.5
   engineering-quality: openai/gpt-6.2-sol
-  discoverability: moonshotai/kimi-k3.1-pro
+  discoverability: anthropic/claude-opus-5.5
   test-against-spec: openai/gpt-6.2-sol
   test-health: openai/gpt-6.2-sol
   writing-quality: openai/gpt-6.2-sol

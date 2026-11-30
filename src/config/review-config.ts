@@ -8,7 +8,7 @@ import { reviewAxes, type ReviewAxis } from "../review/axes";
 
 export const defaultModels = [
   "openai/gpt-6.2-sol",
-  "moonshotai/kimi-k3.1-pro",
+  "openai/gpt-6.1-sol",
   "anthropic/claude-opus-5.5",
 ] as const;
 export const defaultModel = defaultModels[0];
