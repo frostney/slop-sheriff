@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ModelMessage } from "ai";
+import { asSchema, type ModelMessage } from "ai";
 import reviewWindow, {
   coordinatorWindowTools,
   laneWindowTools,
@@ -17,6 +17,7 @@ import { buildResolveContext } from "../node_modules/eve/dist/src/context/dynami
 import { AuthKey, SessionIdKey } from "../node_modules/eve/dist/src/context/keys.js";
 import { SUBAGENT_ADAPTER } from "../node_modules/eve/dist/src/subagents/adapter.js";
 import { ChannelKey } from "../node_modules/eve/dist/src/runtime/sessions/runtime-context-keys.js";
+import { serializeInputSchema, toInputSchema } from "../node_modules/eve/dist/src/tools/schema.js";
 
 // The tools the agent registers, as Eve's own discovery reports them.
 const info = Bun.spawnSync(["bun", "x", "eve", "info", "--json"], { stderr: "ignore" });
@@ -56,6 +57,10 @@ const laneMessages: ModelMessage[] = [
   { role: "user", content: `${routingEnvelope({ role: "lane", axis: "deduplication", attempt: 0 })}\nReview.` },
 ];
 
+async function wireSchema(schema: unknown) {
+  return await asSchema(schema as never).jsonSchema;
+}
+
 // The definition Eve registers under a name: the agent's own module when one
 // exists, else the framework default export. Looked up by name, independently
 // of the window module's maps.
@@ -76,7 +81,11 @@ async function expectSameDefinitions(
     expect(notOverridable).not.toContain(name);
     const registered = await registeredDefinition(name);
     expect(tool.description).toBe(registered.description);
-    expect(tool.inputSchema).toBe(registered.inputSchema);
+    // What the provider sees: a static tool sends its schema as authored, while
+    // Eve persists a dynamic tool's schema as JSON Schema and rebuilds it.
+    expect(await wireSchema(toInputSchema(serializeInputSchema(tool.inputSchema)))).toEqual(
+      await wireSchema(registered.inputSchema),
+    );
   }
 }
 

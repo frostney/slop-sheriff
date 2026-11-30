@@ -24,6 +24,10 @@ import verifyReviewHead from "./verify_review_head";
 // and only its execution is replaced, so the provider cache and the model's
 // preserved reasoning survive. Only tools the agent already has are listed:
 // a new name would be appended to the tool list and change the prefix too.
+// Eve persists a dynamic tool's schema as JSON Schema and rebuilds it, which
+// turns a plain `z.object` into `additionalProperties: {}`; the overridden
+// tools therefore declare their input with `z.strictObject`, which looks the
+// same on the wire in both paths. tests/review-window-tools.test.ts compares them.
 // Three tools stay as they are: Eve rejects a dynamic override of the deferred
 // `agent` and `sleep` tools (agent/hooks/workflow-window.ts rejects their
 // requests instead), and `web_search` is a provider-executed tool whose
