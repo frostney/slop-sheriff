@@ -83,7 +83,7 @@ async function expectSameDefinitions(
     expect(tool.description).toBe(registered.description);
     // What the provider sees: a static tool sends its schema as authored, while
     // Eve persists a dynamic tool's schema as JSON Schema and rebuilds it.
-    expect(await wireSchema(toInputSchema(serializeInputSchema(tool.inputSchema)))).toEqual(
+    expect(await wireSchema(toInputSchema(serializeInputSchema(tool.inputSchema as never)))).toEqual(
       await wireSchema(registered.inputSchema),
     );
   }
