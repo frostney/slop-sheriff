@@ -194,7 +194,15 @@ describe("tool error bound", () => {
     expect(rest).toEndWith(diagnostic.slice(-3_000));
     expect(rest).toContain("characters of this tool error omitted");
     expect(rest.length).toBeLessThan(15_100);
-    // Just over the threshold, where clipping would save almost nothing, the text stays as it is.
+    // The threshold and the diagnostic limit are inclusive.
+    const atThreshold = `Text: ${"t".repeat(3_950)}.\nError message: ${"d".repeat(4_000 - 3_973)}`;
+    expect(atThreshold.length).toBe(4_000);
+    expect(boundToolErrorText(atThreshold)).toBe(atThreshold);
+    const fullDiagnostic = `\nError message: ${"i".repeat(16_000 - 16)}`;
+    expect(fullDiagnostic.length).toBe(16_000);
+    expect(boundToolErrorText(`Text: ${"t".repeat(10_000)}${fullDiagnostic}`)).toEndWith(fullDiagnostic);
+    expect(boundToolErrorText(`Text: ${"t".repeat(10_000)}${fullDiagnostic}i`)).not.toEndWith(`${fullDiagnostic}i`.slice(0, 13_000));
+    // Just over the threshold, where clipping would omit too little, the text stays as it is.
     const small = `Text: ${"s".repeat(3_000)}.\nError message: ${"d".repeat(1_000)}`;
     expect(boundToolErrorText(small)).toBe(small);
   });

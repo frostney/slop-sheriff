@@ -322,12 +322,15 @@ The same wrapper bounds one kind of tool error in the prompt it sends. When a
 tool call's input does not parse as JSON, or does not match the tool's schema,
 the AI SDK's error repeats the whole input before its `Error message:`
 diagnostic, and Eve re-sends that error on every later step. While reviewing
-PR #52 on 28 Nov, one lane re-sent a 642,832-character echo
+PR #52 on 28 Nov, one lane re-sent a 642,832-character error
 (`tests/fixtures/runaway-tool-error-2026-11-28.json`). For such an error over
-4,000 characters, the echoed input keeps its first 2,400 and last 600
-characters. The diagnostic is kept whole up to 16,000 characters, and beyond
+4,000 characters, the part before the diagnostic (the error prefix and the
+echoed input) keeps its first 2,400 and last 600 characters. The diagnostic is kept whole up to 16,000 characters, and beyond
 that keeps its first 12,000 and last 3,000. Every other tool result is sent
-unchanged, including provider-executed results in assistant messages. The
+unchanged, including provider-executed results in assistant messages. Input
+that parses but fails the schema also stays in the model's own tool call,
+which is sent unchanged, so for that case the bound removes the second copy
+only; input that does not parse is stored in the call as `{}`. The
 stored history keeps the full text, and the bound is deterministic, so the
 prompt cache still matches from step to step.
 

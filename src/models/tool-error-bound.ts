@@ -8,7 +8,7 @@ import type { LanguageModelMiddleware } from "ai";
 // and likewise "Type validation failed: Value: <input>.\nError message:
 // <issues>" for a schema mismatch. Eve keeps that error in the session history,
 // so every later step re-sends the model's own input. On 28 Nov, while
-// reviewing PR #52, one review lane re-sent a 642,832-character echo
+// reviewing PR #52, one review lane re-sent a 642,832-character error
 // (tests/fixtures/runaway-tool-error-2026-11-28.json) on every later step.
 //
 // This bounds only that echo in the copy sent to the model, not the work.
@@ -29,7 +29,8 @@ const diagnosticLimit = 16_000;
 const diagnosticHead = 12_000;
 const diagnosticTail = 3_000;
 const diagnosticMarker = "\nError message: ";
-// Below this saving, the omission notice would cost about what it removes.
+// Clip only when it omits at least this many characters; the omission notice
+// itself takes about 50.
 const minimumSaving = 100;
 
 function isHighSurrogate(code: number): boolean {
