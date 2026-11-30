@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { asSchema, streamText, type LanguageModel, type ModelMessage } from "ai";
-import type { ProviderOptions } from "@ai-sdk/provider-utils";
+
+type ProviderOptions = NonNullable<Parameters<typeof streamText>[0]["providerOptions"]>;
 import agent from "../agent/agent";
 import { requireReviewLane, reviewRouteState } from "../agent/lib/review-route";
 import { reviewAxes } from "../src/review/axes";
