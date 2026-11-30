@@ -25,7 +25,8 @@ import verifyReviewHead from "./verify_review_head";
 // preserved reasoning survive. Only tools the agent already has are listed:
 // a new name would be appended to the tool list and change the prefix too.
 // Three tools stay as they are: Eve rejects a dynamic override of the deferred
-// `agent` and `sleep` tools, and `web_search` is a provider-executed tool whose
+// `agent` and `sleep` tools (agent/hooks/workflow-window.ts rejects their
+// requests instead), and `web_search` is a provider-executed tool whose
 // definition a function override cannot reproduce.
 interface ToolDefinitionShape {
   readonly description: string;
@@ -47,46 +48,41 @@ export const laneWindowTools = {
   write_file: writeFile,
 } satisfies Record<string, ToolDefinitionShape>;
 
-export const coordinatorWindowTools = {
-  ask_question: askQuestion,
-  bash,
-  cleanup_review: cleanupReview,
-  load_skill: loadSkill,
-  read_file: readFile,
-  read_review_evidence: readReviewEvidence,
-  retrieve_review_memory: retrieveReviewMemory,
-  todo,
-  verify_review_head: verifyReviewHead,
-  web_fetch: webFetch,
-  write_file: writeFile,
-} satisfies Record<string, ToolDefinitionShape>;
+// The coordinator still publishes after its window closes.
+const { publish_review: _publishReview, ...coordinatorTools } = laneWindowTools;
+export const coordinatorWindowTools = coordinatorTools satisfies Record<string, ToolDefinitionShape>;
 
-function blockedLaneTool(original: ToolDefinitionShape) {
-  return defineTool({
-    description: original.description,
-    inputSchema: original.inputSchema as never,
-    execute: (_input) => ({
-      blocked: true,
-      reason:
-        "The deep-review probe window is complete. Do not inspect more material in this fresh context. A fresh continuation receives the next evidence packet when work remains.",
-      requiredAction:
-        "Call review_lane_checkpoint with operation write, then return the required structured complete or incomplete result.",
-    }),
-  });
-}
+const laneWindow = {
+  reason:
+    "The deep-review probe window is complete. Do not inspect more material in this fresh context. A fresh continuation receives the next evidence packet when work remains.",
+  requiredAction:
+    "Call review_lane_checkpoint with operation write, then return the required structured complete or incomplete result.",
+};
+const coordinatorWindow = {
+  reason:
+    "The coordinator review window is complete. Do not inspect more repository material or delegate more work. If required evidence is incomplete, finish without publishing so the application fails closed.",
+  requiredAction:
+    "Read complete lane checkpoints, record revalidation when applicable, call assemble_review_report, then call publish_review with an empty object.",
+};
 
-function blockedCoordinatorTool(original: ToolDefinitionShape) {
-  return defineTool({
-    description: original.description,
-    inputSchema: original.inputSchema as never,
-    execute: (_input) => ({
-      blocked: true,
-      reason:
-        "The coordinator review window is complete. Do not inspect more repository material or delegate more work. If required evidence is incomplete, finish without publishing so the application fails closed.",
-      requiredAction:
-        "Read complete lane checkpoints, record revalidation when applicable, call assemble_review_report, then call publish_review with an empty object.",
-    }),
-  });
+function blockedTools(
+  originals: Record<string, ToolDefinitionShape>,
+  window: { readonly reason: string; readonly requiredAction: string },
+) {
+  return Object.fromEntries(
+    Object.entries(originals).map(([name, original]) => [
+      name,
+      defineTool({
+        description: original.description,
+        inputSchema: original.inputSchema as never,
+        execute: (_input) => ({
+          blocked: true,
+          reason: window.reason,
+          requiredAction: window.requiredAction,
+        }),
+      }),
+    ]),
+  );
 }
 
 function reviewKind(raw: string | readonly string[] | undefined) {
@@ -111,12 +107,7 @@ export default defineDynamic({
           stepIndex: step.data.stepIndex,
         })
       ) {
-        return Object.fromEntries(
-          Object.entries(coordinatorWindowTools).map(([name, original]) => [
-            name,
-            blockedCoordinatorTool(original),
-          ]),
-        );
+        return blockedTools(coordinatorWindowTools, coordinatorWindow);
       }
       if (ctx.channel.kind !== "subagent") return null;
       try {
@@ -132,12 +123,7 @@ export default defineDynamic({
       ) {
         return null;
       }
-      return Object.fromEntries(
-        Object.entries(laneWindowTools).map(([name, original]) => [
-          name,
-          blockedLaneTool(original),
-        ]),
-      );
+      return blockedTools(laneWindowTools, laneWindow);
     },
   },
 });

@@ -11,6 +11,8 @@ import {
   reviewLaneProbeSteps,
 } from "../src/review/probe-window";
 import { ContextContainer, contextStorage } from "./fixtures/eve-context";
+import workflowWindow from "../agent/hooks/workflow-window";
+import { existsSync } from "node:fs";
 import { buildResolveContext } from "../node_modules/eve/dist/src/context/dynamic-resolve-context.js";
 import { AuthKey, SessionIdKey } from "../node_modules/eve/dist/src/context/keys.js";
 import { SUBAGENT_ADAPTER } from "../node_modules/eve/dist/src/subagents/adapter.js";
@@ -54,7 +56,16 @@ const laneMessages: ModelMessage[] = [
   { role: "user", content: `${routingEnvelope({ role: "lane", axis: "deduplication", attempt: 0 })}\nReview.` },
 ];
 
-function expectSameDefinitions(
+// The definition Eve registers under a name: the agent's own module when one
+// exists, else the framework default export. Looked up by name, independently
+// of the window module's maps.
+async function registeredDefinition(name: string): Promise<{ description: string; inputSchema: unknown }> {
+  const authored = new URL(`../agent/tools/${name}.ts`, import.meta.url);
+  if (existsSync(authored)) return (await import(authored.href)).default;
+  return (await import(`eve/tools/${name}`)).default;
+}
+
+async function expectSameDefinitions(
   resolved: Resolved,
   originals: Record<string, { description: string; inputSchema: unknown }>,
 ) {
@@ -63,9 +74,23 @@ function expectSameDefinitions(
   for (const [name, tool] of Object.entries(resolved ?? {})) {
     expect(registeredTools).toContain(name);
     expect(notOverridable).not.toContain(name);
-    expect(tool.description).toBe(originals[name]!.description);
-    expect(tool.inputSchema).toBe(originals[name]!.inputSchema);
+    const registered = await registeredDefinition(name);
+    expect(tool.description).toBe(registered.description);
+    expect(tool.inputSchema).toBe(registered.inputSchema);
   }
+}
+
+function requestActions(toolName: string, stepIndex: number, channel: "github" | "subagent" = "github") {
+  const hook = workflowWindow.events["actions.requested"];
+  if (!hook) throw new Error("Expected an actions.requested hook");
+  return () =>
+    hook(
+      { type: "actions.requested", data: { stepIndex, actions: [{ toolName }] } } as never,
+      {
+        channel: { kind: channel },
+        session: { auth: { current: { attributes: { [reviewContextAttributes.plan]: JSON.stringify({ kind: "full" }) } } } },
+      } as never,
+    );
 }
 
 describe("review window tools", () => {
@@ -80,7 +105,7 @@ describe("review window tools", () => {
 
   test("a closed lane window blocks tools without changing their definitions", async () => {
     const resolved = await resolve({ channel: "subagent", messages: laneMessages, stepIndex: reviewLaneProbeSteps });
-    expectSameDefinitions(resolved, laneWindowTools);
+    await expectSameDefinitions(resolved, laneWindowTools);
     expect(Object.keys(resolved ?? {})).not.toContain("review_lane_checkpoint");
     const result = await resolved!.bash!.execute({ command: "ls" }, {});
     expect(result).toMatchObject({ blocked: true });
@@ -89,7 +114,7 @@ describe("review window tools", () => {
 
   test("a closed coordinator window blocks tools without changing their definitions", async () => {
     const resolved = await resolve({ channel: "github", messages: [], stepIndex: coordinatorReviewSteps });
-    expectSameDefinitions(resolved, coordinatorWindowTools);
+    await expectSameDefinitions(resolved, coordinatorWindowTools);
     for (const kept of ["assemble_review_report", "publish_review", "review_lane_checkpoint", "record_review_revalidation"]) {
       expect(Object.keys(resolved ?? {})).not.toContain(kept);
     }
@@ -100,5 +125,14 @@ describe("review window tools", () => {
 
   test("the coordinator keeps its tools until its window closes", async () => {
     expect(await resolve({ channel: "github", messages: [], stepIndex: coordinatorReviewSteps - 1 })).toBeNull();
+  });
+
+  test("a closed coordinator window rejects the deferred tools it cannot override", () => {
+    for (const toolName of ["agent", "sleep", "workflow"]) {
+      expect(requestActions(toolName, coordinatorReviewSteps - 1)).not.toThrow();
+      expect(requestActions(toolName, coordinatorReviewSteps)).toThrow("coordinator review window is complete");
+    }
+    expect(requestActions("review_lane_checkpoint", coordinatorReviewSteps)).not.toThrow();
+    expect(requestActions("agent", coordinatorReviewSteps, "subagent")).not.toThrow();
   });
 });
