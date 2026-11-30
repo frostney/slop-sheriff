@@ -82,7 +82,7 @@ describe("review window tools", () => {
     const resolved = await resolve({ channel: "subagent", messages: laneMessages, stepIndex: reviewLaneProbeSteps });
     expectSameDefinitions(resolved, laneWindowTools);
     expect(Object.keys(resolved ?? {})).not.toContain("review_lane_checkpoint");
-    const result = await resolved!.bash.execute({ command: "ls" }, {});
+    const result = await resolved!.bash!.execute({ command: "ls" }, {});
     expect(result).toMatchObject({ blocked: true });
     expect(JSON.stringify(result)).toContain("review_lane_checkpoint");
   });
@@ -93,7 +93,7 @@ describe("review window tools", () => {
     for (const kept of ["assemble_review_report", "publish_review", "review_lane_checkpoint", "record_review_revalidation"]) {
       expect(Object.keys(resolved ?? {})).not.toContain(kept);
     }
-    const result = await resolved!.read_file.execute({ filePath: "/workspace/x" }, {});
+    const result = await resolved!.read_file!.execute({ filePath: "/workspace/x" }, {});
     expect(result).toMatchObject({ blocked: true });
     expect(JSON.stringify(result)).toContain("publish_review");
   });
