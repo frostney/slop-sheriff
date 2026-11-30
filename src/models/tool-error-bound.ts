@@ -8,22 +8,29 @@ import type { LanguageModelMiddleware } from "ai";
 // and likewise "Type validation failed: Value: <input>.\nError message:
 // <issues>" for a schema mismatch. Eve keeps that error in the session history,
 // so every later step re-sends the model's own input. On 28 Nov, while
-// reviewing PR #52, a 400,000-character echo was re-sent on every step of one
-// review lane.
+// reviewing PR #52, one review lane re-sent a 642,832-character echo
+// (tests/fixtures/runaway-tool-error-2026-11-28.json) on every later step.
 //
-// This bounds the copy sent to the model, not the work. The echoed input keeps
-// its start and end; the diagnostic after the last "Error message:" is kept
-// whole unless it is itself very long. The history Eve stores is unchanged, and
-// the bound is deterministic, so every step sends the same bytes and the
-// provider's prompt cache keeps matching.
+// This bounds only that echo in the copy sent to the model, not the work.
+// Only a tool message's error text with the SDK's "Error message:" diagnostic
+// is changed: the echoed input before it keeps its start and end, and the
+// diagnostic is kept whole up to 16,000 characters, beyond which it keeps its
+// first 12,000 and last 3,000. Every other result passes through unchanged,
+// including provider-executed results in assistant messages, whose output
+// types providers restrict. The history Eve stores is unchanged, and the bound
+// is deterministic, so every step sends the same bytes and the provider's
+// prompt cache keeps matching.
 
-export const toolErrorCharacterLimit = 4_000;
+/** Tool errors up to this length are never changed. */
+export const toolErrorBoundThreshold = 4_000;
 const echoHead = 2_400;
 const echoTail = 600;
 const diagnosticLimit = 16_000;
 const diagnosticHead = 12_000;
 const diagnosticTail = 3_000;
 const diagnosticMarker = "\nError message: ";
+// Below this saving, the omission notice would cost about what it removes.
+const minimumSaving = 100;
 
 function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff;
@@ -35,7 +42,7 @@ function isLowSurrogate(code: number): boolean {
 
 /** Keeps `head` and `tail` characters of `text`, never splitting a surrogate pair. */
 function clipMiddle(text: string, head: number, tail: number): string {
-  if (text.length <= head + tail) return text;
+  if (text.length < head + tail + minimumSaving) return text;
   let headEnd = head;
   if (isHighSurrogate(text.charCodeAt(headEnd - 1))) headEnd -= 1;
   let tailStart = text.length - tail;
@@ -43,10 +50,13 @@ function clipMiddle(text: string, head: number, tail: number): string {
   return `${text.slice(0, headEnd)}\n[… ${tailStart - headEnd} characters of this tool error omitted …]\n${text.slice(tailStart)}`;
 }
 
+/** Bounds an SDK tool-input error's echoed input; returns any other text unchanged. */
 export function boundToolErrorText(value: string): string {
-  if (value.length <= toolErrorCharacterLimit) return value;
+  if (value.length <= toolErrorBoundThreshold) return value;
+  // The diagnostic follows the echo, so the last marker is the SDK's, even
+  // when the echoed input itself contains the marker text.
   const split = value.lastIndexOf(diagnosticMarker);
-  if (split < 0) return clipMiddle(value, echoHead + echoTail / 2, echoTail * 2);
+  if (split < 0) return value;
   const echo = value.slice(0, split);
   const diagnostic = value.slice(split);
   return clipMiddle(echo, echoHead, echoTail)
@@ -54,38 +64,23 @@ export function boundToolErrorText(value: string): string {
 }
 
 type Prompt = Parameters<NonNullable<LanguageModelMiddleware["transformParams"]>>[0]["params"]["prompt"];
-type ToolOutput = Extract<Prompt[number]["content"][number], { type: "tool-result" }>["output"];
-
-function boundOutput(output: ToolOutput): ToolOutput {
-  if (output.type === "error-text") {
-    const value = boundToolErrorText(output.value);
-    return value === output.value ? output : { ...output, value };
-  }
-  if (output.type === "error-json") {
-    const text = JSON.stringify(output.value) ?? "";
-    if (text.length <= toolErrorCharacterLimit) return output;
-    const { value: _value, ...rest } = output;
-    return { ...rest, type: "error-text", value: boundToolErrorText(text) };
-  }
-  return output;
-}
 
 /** Returns `prompt` itself when nothing needs bounding; never mutates it. */
 export function boundToolErrors(prompt: Prompt): Prompt {
   let changed = false;
   const bounded = prompt.map((message) => {
-    if (message.role !== "tool" && message.role !== "assistant") return message;
+    if (message.role !== "tool") return message;
     let messageChanged = false;
     const content = message.content.map((part) => {
-      if (part.type !== "tool-result") return part;
-      const output = boundOutput(part.output);
-      if (output === part.output) return part;
+      if (part.type !== "tool-result" || part.output.type !== "error-text") return part;
+      const value = boundToolErrorText(part.output.value);
+      if (value === part.output.value) return part;
       messageChanged = true;
-      return { ...part, output };
+      return { ...part, output: { ...part.output, value } };
     });
     if (!messageChanged) return message;
     changed = true;
-    return { ...message, content } as typeof message;
+    return { ...message, content };
   });
   return changed ? bounded : prompt;
 }

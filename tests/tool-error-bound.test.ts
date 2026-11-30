@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { generateText, isStepCount, jsonSchema, simulateReadableStream, streamText, tool, type ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import type { LanguageModelV4GenerateResult, LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import recorded from "./fixtures/runaway-tool-error-2026-11-28.json";
 import { reviewLaneCheckpointInputSchema } from "../agent/tools/review_lane_checkpoint";
 import { reviewGatewayModel } from "../src/models/gateway-routing";
-import { boundToolErrors, boundToolErrorText, toolErrorCharacterLimit } from "../src/models/tool-error-bound";
+import { boundToolErrors, boundToolErrorText } from "../src/models/tool-error-bound";
+
+type GenerateResult = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
+type StreamPart = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"] extends ReadableStream<infer Part> ? Part : never;
 
 const usage = {
   inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
@@ -13,8 +16,8 @@ const usage = {
 const toolCallsFinish = { unified: "tool-calls" as const, raw: "tool_calls" };
 const stopFinish = { unified: "stop" as const, raw: "stop" };
 
-// The shape seen while reviewing PR #52: a tool call whose input is an
-// unterminated JSON string.
+// A tool call whose input is an unterminated JSON string, like the one in the
+// recorded fixture below.
 const unparseableInput = `{"value":"${"x".repeat(60_000)}END`;
 
 const probeTool = tool({
@@ -38,14 +41,14 @@ function scriptedModel(steps: readonly Step[], prompts: unknown[]) {
     modelId: "openai/gpt-6.2-sol",
     doStream: async (options) => {
       const step = next(options.prompt);
-      const chunks: LanguageModelV4StreamPart[] = step === "done"
+      const chunks: StreamPart[] = step === "done"
         ? [{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "DONE" }, { type: "text-end", id: "t" },
           { type: "finish", finishReason: stopFinish, usage }]
         : [{ type: "tool-call", toolCallId: `c${call}`, toolName: step.toolName, input: step.input },
           { type: "finish", finishReason: toolCallsFinish, usage }];
       return { stream: simulateReadableStream({ chunks }) };
     },
-    doGenerate: async (options): Promise<LanguageModelV4GenerateResult> => {
+    doGenerate: async (options): Promise<GenerateResult> => {
       const step = next(options.prompt);
       return step === "done"
         ? { content: [{ type: "text", text: "DONE" }], finishReason: stopFinish, usage, warnings: [] }
@@ -85,7 +88,7 @@ describe("tool error bound", () => {
     expect(await result.text).toBe("DONE");
     expect(prompts).toHaveLength(3);
     const second = firstToolError(prompts[1]);
-    expect(second.length).toBeLessThan(toolErrorCharacterLimit + 500);
+    expect(second.length).toBeLessThan(3_300);
     expect(second).toStartWith('AI_InvalidToolInputError: Invalid input for tool probe: AI_JSONParseError: JSON parsing failed: Text: {"value":"xxx');
     expect(second).toContain("characters of this tool error omitted");
     expect(second).toContain("xxxEND.\nError message: ");
@@ -105,7 +108,7 @@ describe("tool error bound", () => {
     await generateText({ model: scriptedModel(steps, raw), tools: { review_lane_checkpoint: checkpointTool }, prompt: "Write.", stopWhen: isStepCount(2) });
     const full = firstToolError(raw[1]);
     const diagnostic = full.slice(full.lastIndexOf("\nError message: "));
-    expect(full.length).toBeGreaterThan(toolErrorCharacterLimit);
+    expect(full.length).toBeGreaterThan(4_000);
     expect(diagnostic).toContain("axis");
 
     const prompts: unknown[] = [];
@@ -120,7 +123,7 @@ describe("tool error bound", () => {
   });
 
   test("never changes the caller's messages", async () => {
-    const huge = `AI_InvalidToolInputError: Invalid input for tool probe: ${"z".repeat(50_000)}`;
+    const huge = `AI_InvalidToolInputError: Invalid input for tool probe: AI_JSONParseError: JSON parsing failed: Text: ${"z".repeat(50_000)}.\nError message: bad`;
     const messages: ModelMessage[] = [
       { role: "user", content: "Call probe." },
       { role: "assistant", content: [{ type: "tool-call", toolCallId: "old", toolName: "probe", input: {} }] },
@@ -131,7 +134,7 @@ describe("tool error bound", () => {
     const scripted = scriptedModel(["done"], prompts);
     await streamText({ model: reviewGatewayModel("openai/gpt-6.2-sol", () => scripted), tools: { probe: probeTool }, messages }).text;
     expect(messages).toEqual(before);
-    expect(JSON.stringify(prompts[0]).length).toBeLessThan(toolErrorCharacterLimit + 2_000);
+    expect(JSON.stringify(prompts[0]).length).toBeLessThan(5_000);
   });
 
   test("leaves normal results, small errors and their prompt objects unchanged", () => {
@@ -143,27 +146,66 @@ describe("tool error bound", () => {
       ] },
     ];
     expect(boundToolErrors(prompt)).toBe(prompt);
-    expect(boundToolErrorText("z".repeat(toolErrorCharacterLimit))).toBe("z".repeat(toolErrorCharacterLimit));
+    expect(boundToolErrorText("z".repeat(4_000))).toBe("z".repeat(4_000));
   });
 
-  test("bounds oversized JSON errors from provider-executed tools and keeps their provider options", () => {
+  test("passes through every result that is not an SDK input echo, including provider-executed ones", () => {
+    const longError = "E".repeat(20_000);
+    const echo = `Type validation failed: Value: ${"v".repeat(20_000)}.\nError message: bad`;
     const prompt = [
+      { role: "tool" as const, content: [
+        { type: "tool-result" as const, toolCallId: "a", toolName: "read", output: { type: "error-text" as const, value: longError } },
+        { type: "tool-result" as const, toolCallId: "b", toolName: "read", output: { type: "error-json" as const, value: { detail: longError } } },
+      ] },
       { role: "assistant" as const, content: [
-        { type: "tool-result" as const, toolCallId: "p", toolName: "web_search",
-          output: { type: "error-json" as const, value: { detail: "q".repeat(9_000) }, providerOptions: { fixture: { kept: true } } } },
+        { type: "tool-result" as const, toolCallId: "p", toolName: "web_search", output: { type: "error-text" as const, value: echo } },
       ] },
     ];
-    const part = boundToolErrors(prompt)[0]?.content[0];
-    expect(part).toMatchObject({ output: { type: "error-text", providerOptions: { fixture: { kept: true } } } });
-    expect(JSON.stringify(part).length).toBeLessThan(toolErrorCharacterLimit + 300);
+    expect(boundToolErrors(prompt)).toBe(prompt);
+  });
+
+  test("bounds the recorded 28 Nov echo to its start, end and diagnostic", () => {
+    const value = recorded.head + "x".repeat(recorded.proseLength)
+      + "\n".repeat(recorded.whitespaceLength - recorded.whitespaceTail.length) + recorded.whitespaceTail + recorded.diagnostic;
+    expect(value.length).toBe(recorded.length);
+    const bounded = boundToolErrorText(value);
+    expect(bounded.length).toBeLessThan(3_300);
+    expect(bounded).toStartWith(recorded.head);
+    expect(bounded).toEndWith(recorded.whitespaceTail.slice(-600) + recorded.diagnostic);
+    expect(bounded).toContain("characters of this tool error omitted");
+  });
+
+  test("splits at the SDK's diagnostic even when the echoed input contains the marker", () => {
+    const value = `Invalid input for tool probe: AI_JSONParseError: JSON parsing failed: Text: ${"a".repeat(5_000)}\nError message: fake${"b".repeat(5_000)}.\nError message: real diagnostic`;
+    const bounded = boundToolErrorText(value);
+    expect(bounded).toEndWith(`${"b".repeat(599)}.\nError message: real diagnostic`);
+    expect(bounded.length).toBeLessThan(3_200);
+  });
+
+  test("keeps the exact start and end of the echo and of an oversized diagnostic", () => {
+    const echo = `Type validation failed: Value: ${"0123456789".repeat(1_000)}`;
+    const diagnostic = `\nError message: ${"issue ".repeat(5_000)}END`;
+    const bounded = boundToolErrorText(echo + diagnostic);
+    expect(bounded.slice(0, 2_400)).toBe(echo.slice(0, 2_400));
+    const echoTail = bounded.indexOf(echo.slice(-600) + diagnostic.slice(0, 50));
+    expect(echoTail).toBeGreaterThan(2_400);
+    const rest = bounded.slice(echoTail + 600);
+    expect(rest.slice(0, 12_000)).toBe(diagnostic.slice(0, 12_000));
+    expect(rest).toEndWith(diagnostic.slice(-3_000));
+    expect(rest).toContain("characters of this tool error omitted");
+    expect(rest.length).toBeLessThan(15_100);
+    // Just over the threshold, where clipping would save almost nothing, the text stays as it is.
+    const small = `Text: ${"s".repeat(3_000)}.\nError message: ${"d".repeat(1_000)}`;
+    expect(boundToolErrorText(small)).toBe(small);
   });
 
   test("never splits a surrogate pair at either cut", () => {
     const emoji = "\u{1F600}";
     for (let offset = -3; offset <= 3; offset += 1) {
       for (const value of [
-        "a".repeat(2_000 + offset) + emoji.repeat(1_000) + "a".repeat(20_000),
-        "a".repeat(20_000) + emoji.repeat(1_000) + "a".repeat(1_000 + offset),
+        `${"a".repeat(2_000 + offset)}${emoji.repeat(1_000)}${"a".repeat(20_000)}\nError message: bad`,
+        `${"a".repeat(20_000)}${emoji.repeat(1_000)}${"a".repeat(offset + 3)}\nError message: bad`,
+        `Text: x\nError message: ${"d".repeat(12_000 + offset)}${emoji.repeat(3_000)}${"d".repeat(10_000)}`,
         `${"a".repeat(2_400 + offset)}${emoji.repeat(500)}${"b".repeat(9_000)}${emoji.repeat(400)}${"c".repeat(offset + 3)}\nError message: bad`,
       ]) {
         const bounded = boundToolErrorText(value);

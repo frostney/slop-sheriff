@@ -318,15 +318,18 @@ while every configured `-thinking` id is an exact slug in Eve's model catalog.
 For a `-thinking` id without one, Eve would send a string as the base model,
 while the wrapped model sends the id as configured. The wrapper
 does change Eve's `$eve.model` run attribute to `gateway/<model id>`.
-The same wrapper bounds tool errors longer than 4,000 characters in the prompt
-it sends. A tool call whose input does not parse as JSON, or does not match the
-tool's schema, gets an error that repeats the whole input before its
-diagnostic, and Eve re-sends that error on every later step; while reviewing
-PR #52 on 28 Nov, a 400,000-character echo was re-sent on each step of one
-lane. The bound keeps the start and end of the echoed input and the whole
-diagnostic after `Error message:`. The stored history keeps the full text,
-and the bound is deterministic, so the prompt cache still matches from step to
-step.
+The same wrapper bounds one kind of tool error in the prompt it sends. When a
+tool call's input does not parse as JSON, or does not match the tool's schema,
+the AI SDK's error repeats the whole input before its `Error message:`
+diagnostic, and Eve re-sends that error on every later step. While reviewing
+PR #52 on 28 Nov, one lane re-sent a 642,832-character echo
+(`tests/fixtures/runaway-tool-error-2026-11-28.json`). For such an error over
+4,000 characters, the echoed input keeps its first 2,400 and last 600
+characters. The diagnostic is kept whole up to 16,000 characters, and beyond
+that keeps its first 12,000 and last 3,000. Every other tool result is sent
+unchanged, including provider-executed results in assistant messages. The
+stored history keeps the full text, and the bound is deterministic, so the
+prompt cache still matches from step to step.
 
 The application uses Eve's native root input quota: 40,000,000 provider-reported
 tokens in installed Eve 0.52.5. The separate output guard remains 512,000 tokens.
