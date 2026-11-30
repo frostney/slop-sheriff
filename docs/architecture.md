@@ -312,6 +312,12 @@ status code and generation id instead. Provider error text is never logged.
 The wrapper leaves the Gateway request unchanged while routing sets
 `gateway.caching: "auto"` itself, which Eve adds only to model id strings. It
 does change Eve's `$eve.model` run attribute to `gateway/<model id>`.
+The same wrapper bounds tool errors longer than 4,000 characters in the prompt
+it sends, keeping their start and end. A tool call whose input is not valid
+JSON otherwise returns an error that embeds the whole raw input, and Eve
+re-sends it on every later step (the 28 Nov runaway). The stored history keeps
+the full text, and the bound is deterministic, so the prompt cache still
+matches from step to step.
 
 The application uses Eve's native root input quota: 40,000,000 provider-reported
 tokens in installed Eve 0.52.5. The separate output guard remains 512,000 tokens.
