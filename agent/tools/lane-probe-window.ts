@@ -1,6 +1,5 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import type { HookEvent } from "eve/hooks";
-import askQuestion from "eve/tools/ask_question";
 import bash from "eve/tools/bash";
 import loadSkill from "eve/tools/load_skill";
 import readFile from "eve/tools/read_file";
@@ -28,7 +27,10 @@ import verifyReviewHead from "./verify_review_head";
 // turns a plain `z.object` into `additionalProperties: {}`; the overridden
 // tools therefore declare their input with `z.strictObject`, which looks the
 // same on the wire in both paths. tests/review-window-tools.test.ts compares them.
-// Three tools stay as they are: Eve rejects a dynamic override of the deferred
+// `ask_question` is not overridden: reviews run as task-mode sessions without
+// the request-input capability, so Eve never sends it to the model there, and
+// an override would add it to the list.
+// Three more tools stay as they are: Eve rejects a dynamic override of the deferred
 // `agent` and `sleep` tools (agent/hooks/workflow-window.ts rejects their
 // requests instead), and `web_search` is a provider-executed tool whose
 // definition a function override cannot reproduce.
@@ -38,7 +40,6 @@ interface ToolDefinitionShape {
 }
 
 export const laneWindowTools = {
-  ask_question: askQuestion,
   bash,
   cleanup_review: cleanupReview,
   load_skill: loadSkill,

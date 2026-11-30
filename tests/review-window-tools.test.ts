@@ -24,7 +24,9 @@ const info = Bun.spawnSync(["bun", "x", "eve", "info", "--json"], { stderr: "ign
 const registeredTools: readonly string[] = JSON.parse(info.stdout.toString()).tools;
 // Eve rejects a dynamic override of these deferred tools, and web_search is a
 // provider-executed tool that a function override cannot reproduce.
-const notOverridable = ["agent", "sleep", "web_search"];
+// Review sessions run in task mode without the request-input capability, so Eve
+// never sends ask_question to the model there; an override would add it.
+const notOverridable = ["agent", "ask_question", "sleep", "web_search"];
 
 type Resolved = Record<string, { description: string; inputSchema: unknown; execute: (input: unknown, ctx: unknown) => unknown }> | null;
 
