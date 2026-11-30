@@ -12,7 +12,7 @@ export default defineHook({
       if (observations.length === 0) {
         throw new Error("Production instrumentation did not persist the model call in the session context");
       }
-      if (observations.some(observation => observation.actualModel !== "known-good-review-runtime-smoke")) {
+      if (observations.some(observation => observation.sdkModelId !== "known-good-review-runtime-smoke")) {
         throw new Error("Production instrumentation lost the SDK model identity");
       }
       return telemetry.events?.["step.completed"]?.(event, ctx);

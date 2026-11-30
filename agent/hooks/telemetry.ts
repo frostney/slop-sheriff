@@ -110,10 +110,11 @@ function logCompletedModel(
   observation: PendingGatewayTelemetry,
   generation: ReconciledGatewayTelemetry | null,
 ): void {
-  // Only the Gateway generation lookup names the model that served the call.
-  // The SDK reports the requested model id even after a Gateway fallback, so
-  // an unresolved record names no served model rather than the requested one;
-  // `known-good-review.model.routing` carries it under the same generationId.
+  // Only the Gateway generation lookup names the model that served the call;
+  // the SDK reports the requested model id even after a Gateway fallback. A
+  // call without a generationId is logged at once with no served model. Calls
+  // with one wait for the lookup, and `known-good-review.model.routing`
+  // carries their served model under the same generationId.
   const actualModel = generation?.actualModel ?? null;
   console.info(
     JSON.stringify({

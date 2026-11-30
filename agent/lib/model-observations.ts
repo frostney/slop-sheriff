@@ -9,7 +9,8 @@ export interface ModelObservation {
   readonly sessionId: string;
   readonly turnId: string;
   readonly stepIndex: number;
-  readonly actualModel: string | null;
+  /** The model id the SDK reports: the requested Gateway model, even after a fallback. */
+  readonly sdkModelId: string | null;
   readonly provider: string | null;
   readonly generationId: string;
   readonly inputTokens: number | null;
@@ -34,7 +35,7 @@ export function observeModelStart(
     eventId: event.idempotencyKey, completed: false,
     attemptId: event.scope.attemptId, attemptIndex: event.scope.attemptIndex,
     sessionId: event.scope.sessionId, turnId: event.scope.turnId, stepIndex: event.scope.stepIndex,
-    actualModel: event.model.modelId, provider: event.model.provider,
+    sdkModelId: event.model.modelId, provider: event.model.provider,
     generationId: "", inputTokens: null, outputTokens: null,
     cacheReadTokens: null, cacheWriteTokens: null, costUsd: null,
   }];
@@ -50,7 +51,7 @@ export function observeModelCall(
     eventId: event.idempotencyKey, completed: true,
     attemptId: event.scope.attemptId, attemptIndex: event.scope.attemptIndex,
     sessionId: event.scope.sessionId, turnId: event.scope.turnId, stepIndex: event.scope.stepIndex,
-    actualModel: previous?.actualModel ?? null, provider: previous?.provider ?? null,
+    sdkModelId: previous?.sdkModelId ?? null, provider: previous?.provider ?? null,
     generationId: previous?.generationId ?? "",
     inputTokens: event.usage.inputTokens ?? null,
     outputTokens: event.usage.outputTokens ?? null,

@@ -15,6 +15,11 @@ import { buildSubagentRunInput } from "../node_modules/eve/dist/src/subagents/to
 import { normalizeModelMessages, normalizeUserContent } from "../node_modules/eve/dist/src/harness/messages.js";
 import { ChannelKey } from "../node_modules/eve/dist/src/runtime/sessions/runtime-context-keys.js";
 import { parseJsonObject } from "../node_modules/eve/dist/src/shared/json.js";
+import { resolveRuntimeModelSelection } from "../node_modules/eve/dist/src/runtime/agent/resolve-model.js";
+import { createRuntimeModelCatalog } from "../node_modules/eve/dist/src/runtime/agent/model-catalog.js";
+import { mergeProviderSafetyIdentifier } from "../node_modules/eve/dist/src/harness/provider-safety.js";
+import { detectPromptCachePath, mergeGatewayAutoCaching } from "../node_modules/eve/dist/src/harness/prompt-cache.js";
+import { reviewGatewayModel } from "../src/models/gateway-routing";
 import { SUBAGENT_TOOL_INPUT_SCHEMA } from "../node_modules/eve/dist/src/tools/framework/agent-contract.js";
 
 const auth = {
@@ -145,7 +150,7 @@ describe("installed Eve child-session routing", () => {
   test("routes the selected model through the routing log with the string model's exact Gateway request", async () => {
     const requests: { url: string; headers: Record<string, string>; body: unknown }[] = [];
     const routing = { routing: { canonicalSlug: "openai/gpt-6.1-sol", finalProvider: "openai", modelAttempts: [
-      { canonicalSlug: "openai/gpt-6.2-sol", success: false, providerAttempts: [{ provider: "openai", success: false, statusCode: 503 }] },
+      { canonicalSlug: "openai/gpt-5.6-sol", success: false, providerAttempts: [{ provider: "openai", success: false, statusCode: 503 }] },
       { canonicalSlug: "openai/gpt-6.1-sol", success: true, providerAttempts: [{ provider: "openai", success: true, statusCode: 200 }] },
     ] }, generationId: "gen_agent" };
     const fetcher = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -182,5 +187,40 @@ describe("installed Eve child-session routing", () => {
       if (key === undefined) delete process.env.AI_GATEWAY_API_KEY;
       else process.env.AI_GATEWAY_API_KEY = key;
     }
+  });
+
+  test("Eve prepares the wrapped model like the model id string it replaces", async () => {
+    // A catalog entry in the shape AI Gateway's /v1/models/catalog returned on 30 Nov 2026.
+    const entry = (slug: string) => ({ slug, providers: [{ provider: "openai", providerModelId: slug.split("/")[1],
+      contextWindowTokens: 1_050_000, maxOutputTokens: 128_000, tags: ["tool-use"] }] });
+    const catalog = (...slugs: string[]) => createRuntimeModelCatalog((async () => Response.json({ models: slugs.map(entry), providerAliases: {} })) as unknown as typeof fetch);
+    const { context, messages } = sdkChild(routingEnvelope({ role: "lane", axis: "engineering-quality", attempt: 0 }));
+    const selected = resolveSelection(context, messages);
+    const prepare = async (model: string | LanguageModel, models = catalog("openai/gpt-5.6-sol")) => {
+      const resolved = await resolveRuntimeModelSelection({ catalog: models, durability: "live", selection: { ...selected, model } as Parameters<typeof resolveRuntimeModelSelection>[0]["selection"], state: new ContextContainer() });
+      // Eve sends a string selection as its catalog reference id, and an object as itself.
+      const sent = resolved.model ?? resolved.reference.id;
+      const options = mergeProviderSafetyIdentifier(resolved.reference, resolved.reference.providerOptions, auth);
+      return {
+        reference: resolved.reference,
+        modelId: typeof sent === "string" ? sent : sent.modelId,
+        providerOptions: detectPromptCachePath(sent).kind === "gateway-auto" ? mergeGatewayAutoCaching(options) : options,
+      };
+    };
+    const wrapped = await prepare(selected.model);
+    const plain = await prepare(selected.model.modelId);
+    expect(wrapped).toEqual(plain);
+    expect(plain.providerOptions).toHaveProperty("openai.safetyIdentifier");
+
+    // The one known divergence: Eve strips "-thinking" from a string id whose
+    // exact slug the catalog lacks, while a model object keeps its id. The
+    // pre-dispatch validator admits only ids listed in /v1/models, and on 30 Nov
+    // every "-thinking" id listed there was also an exact catalog slug.
+    const base = catalog("openai/gpt-5.6-sol");
+    const thinking = "openai/gpt-5.6-sol-thinking";
+    expect((await prepare(thinking, base)).modelId).toBe("openai/gpt-5.6-sol");
+    expect((await prepare(reviewGatewayModel(thinking), base)).modelId).toBe(thinking);
+    const exact = catalog("openai/gpt-5.6-sol", thinking);
+    expect((await prepare(reviewGatewayModel(thinking), exact)).modelId).toBe((await prepare(thinking, exact)).modelId);
   });
 });
