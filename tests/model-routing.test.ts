@@ -152,7 +152,7 @@ describe("dynamic Eve model routing", () => {
         ),
       }),
     ).toEqual({
-      model: "openai/gpt-5.6-luna",
+      model: "openai/gpt-6-luna",
       modelOptions: {
         providerOptions: {
           gateway: { caching: "auto" },

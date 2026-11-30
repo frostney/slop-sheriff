@@ -76,8 +76,8 @@ file uses defaults; an invalid one fails closed. Unknown keys or models also
 fail closed.
 
 ```yaml
-model: openai/gpt-5.6-sol
-agents: moonshotai/kimi-k3
+model: openai/gpt-6.2-sol
+agents: moonshotai/kimi-k3.1-pro
 profile: balanced
 blocking: false
 personality: true
@@ -89,28 +89,28 @@ publicRoots:
 
 `model` defaults to this ordered AI Gateway fallback chain:
 
-- `openai/gpt-5.6-sol`
-- `moonshotai/kimi-k3`
-- `anthropic/claude-opus-5`
+- `openai/gpt-6.2-sol`
+- `moonshotai/kimi-k3.1-pro`
+- `anthropic/claude-opus-5.5`
 
 Any currently listed AI Gateway language model with tool use is accepted;
 there is no model allowlist. Comma-separated IDs form an ordered fallback
 chain. `agents` is optional: a string applies one chain to every subagent,
 while a mapping can override project-owned review axes without creating a
-second lane system. `scout` defaults to `openai/gpt-5.6-luna` with xhigh
+second lane system. `scout` defaults to `openai/gpt-6-luna` with xhigh
 reasoning and can be overridden like the axes:
 
 ```yaml
-model: openai/gpt-5.6-sol, anthropic/claude-opus-5
+model: openai/gpt-6.2-sol, anthropic/claude-opus-5.5
 agents:
-  deduplication: moonshotai/kimi-k3, openai/gpt-5.6-sol
-  claim-and-specification: anthropic/claude-opus-5
-  engineering-quality: openai/gpt-5.6-sol
-  discoverability: moonshotai/kimi-k3
-  test-against-spec: openai/gpt-5.6-sol
-  test-health: openai/gpt-5.6-sol
-  writing-quality: openai/gpt-5.6-sol
-  scout: openai/gpt-5.6-luna
+  deduplication: moonshotai/kimi-k3.1-pro, openai/gpt-6.2-sol
+  claim-and-specification: anthropic/claude-opus-5.5
+  engineering-quality: openai/gpt-6.2-sol
+  discoverability: moonshotai/kimi-k3.1-pro
+  test-against-spec: openai/gpt-6.2-sol
+  test-health: openai/gpt-6.2-sol
+  writing-quality: openai/gpt-6.2-sol
+  scout: openai/gpt-6-luna
 ```
 
 Set `personality: false` for plain review language. The default cowboy voice

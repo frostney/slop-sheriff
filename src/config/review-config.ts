@@ -7,12 +7,12 @@ import {
 import { reviewAxes, type ReviewAxis } from "../review/axes";
 
 export const defaultModels = [
-  "openai/gpt-5.6-sol",
-  "moonshotai/kimi-k3",
-  "anthropic/claude-opus-5",
+  "openai/gpt-6.2-sol",
+  "moonshotai/kimi-k3.1-pro",
+  "anthropic/claude-opus-5.5",
 ] as const;
 export const defaultModel = defaultModels[0];
-export const defaultSpecialistModels = ["openai/gpt-5.6-luna"] as const;
+export const defaultSpecialistModels = ["openai/gpt-6-luna"] as const;
 export const defaultProfile = "balanced" as const;
 export const defaultEmbedding: EmbeddingConfig = {
   model: "voyage/voyage-4",
