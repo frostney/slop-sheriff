@@ -81,7 +81,7 @@ async function expectSameDefinitions(
 }
 
 function requestActions(toolName: string, stepIndex: number, channel: "github" | "subagent" = "github") {
-  const hook = workflowWindow.events["actions.requested"];
+  const hook = workflowWindow.events?.["actions.requested"];
   if (!hook) throw new Error("Expected an actions.requested hook");
   return () =>
     hook(
