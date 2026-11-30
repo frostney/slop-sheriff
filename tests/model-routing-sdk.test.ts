@@ -58,7 +58,13 @@ function resolveModel(context: ContextContainer, messages: readonly ModelMessage
   if (typeof model !== "object" || !("events" in model)) throw new Error("Expected dynamic routing");
   const callback = model.events["step.started"];
   if (!callback) throw new Error("Expected step model selection");
-  return contextStorage.run(context, () => callback({ type: "step.started" }, buildResolveContext(context, messages)));
+  const selected = contextStorage.run(context, () => callback({ type: "step.started" }, buildResolveContext(context, messages)));
+  // The agent wraps the Gateway model to log its routing; compare by identity.
+  if (typeof selected !== "object" || selected === null || !("model" in selected)) throw new Error("Expected a model selection");
+  const { model: wrapped, ...rest } = selected as { readonly model: unknown };
+  if (typeof wrapped !== "object" || wrapped === null || !("provider" in wrapped) || wrapped.provider !== "gateway"
+    || !("modelId" in wrapped)) throw new Error("Expected a wrapped Gateway model");
+  return { ...rest, model: wrapped.modelId };
 }
 
 describe("installed Eve child-session routing", () => {
