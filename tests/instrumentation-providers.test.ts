@@ -192,5 +192,10 @@ test("uses native call identity when equal-usage retries omit Gateway generation
     expect(logged.find(event => event.event === "known-good-review.budget.completed")).toMatchObject({
       modelSteps: 2, inputTokens: 20, outputTokens: 2, sdkCostUsd: null,
     });
+    // Without a Gateway generation to look up, the SDK's model id is only the
+    // requested one, so the record must not present it as the served model.
+    const completed = logged.filter(event => event.event === "known-good-review.model.completed");
+    expect(completed).toHaveLength(2);
+    expect(completed.map(event => [event.actualModel, event.fallbackUsed])).toEqual([[null, null], [null, null]]);
   } finally { logging.mockRestore(); }
 });

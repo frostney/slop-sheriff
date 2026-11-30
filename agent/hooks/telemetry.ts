@@ -110,11 +110,11 @@ function logCompletedModel(
   observation: PendingGatewayTelemetry,
   generation: ReconciledGatewayTelemetry | null,
 ): void {
-  const observedModel = observation.actualModel;
-  const actualModel = generation?.actualModel ?? (
-    observedModel && `${observation.provider}/${observedModel}` !== observation.requestedModel
-      ? observedModel : observation.requestedModel
-  );
+  // Only the Gateway generation lookup names the model that served the call.
+  // The SDK reports the requested model id even after a Gateway fallback, so
+  // an unresolved record names no served model rather than the requested one;
+  // `known-good-review.model.routing` carries it under the same generationId.
+  const actualModel = generation?.actualModel ?? null;
   console.info(
     JSON.stringify({
       event: "known-good-review.model.completed",
@@ -129,7 +129,7 @@ function logCompletedModel(
       memoryPolicyHash: observation.memoryPolicyHash,
       requestedModel: observation.requestedModel,
       actualModel,
-      fallbackUsed: actualModel !== observation.requestedModel,
+      fallbackUsed: actualModel === null ? null : actualModel !== observation.requestedModel,
       provider: generation?.provider ?? observation.provider ?? null,
       generationId: observation.generationId || null,
       inputTokens: generation?.inputTokens ?? observation.inputTokens,

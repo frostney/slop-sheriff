@@ -299,6 +299,19 @@ using any measurement as an acceptance gate. Generation lookup failures are
 visible but do not expose prompts or source. Each metadata request has a
 five-second timeout; unresolved records remain pending. Completed, failed and
 cancelled turns release their transient tracking and flush observed usage.
+A `model.completed` record names the served model only once the generation
+lookup resolves; until then `actualModel` and `fallbackUsed` are null, because
+the SDK reports the requested model even after a Gateway fallback.
+
+Eve passes on only the Gateway's cost and generation id, so the agent wraps
+its Gateway model in `src/models/gateway-routing.ts`. Each call logs
+`known-good-review.model.routing` with the same `generationId`: the requested
+and served model, the final provider, and every model and provider attempt
+with its status code. A call that every model failed logs the error class,
+status code and generation id instead. Provider error text is never logged.
+The wrapper leaves the Gateway request unchanged while routing sets
+`gateway.caching: "auto"` itself, which Eve adds only to model id strings. It
+does change Eve's `$eve.model` run attribute to `gateway/<model id>`.
 
 The application uses Eve's native root input quota: 40,000,000 provider-reported
 tokens in installed Eve 0.52.5. The separate output guard remains 512,000 tokens.

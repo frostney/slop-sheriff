@@ -1,0 +1,123 @@
+{
+  "source": "AI Gateway providerMetadata.gateway from live probes on 2026-11-30 (ai 7.0.97, @ai-sdk/gateway 4.0.78). Request ids, response ids, timings and client session ids are removed. primaryUnavailable restricted the call to anthropic, so the primary had no provider; primaryRejected sent an invalid reasoning effort, and only its routing.modelAttempts, finalProvider and canonicalSlug were recorded.",
+  "direct": {
+    "routing": {
+      "originalModelId": "openai/gpt-6.2-sol",
+      "resolvedProvider": "openai",
+      "fallbacksAvailable": [
+        "azure",
+        "bedrock"
+      ],
+      "canonicalSlug": "openai/gpt-6.2-sol",
+      "finalProvider": "openai",
+      "modelAttemptCount": 1,
+      "modelAttempts": [
+        {
+          "canonicalSlug": "openai/gpt-6.2-sol",
+          "success": true,
+          "providerAttemptCount": 1,
+          "providerAttempts": [
+            {
+              "provider": "openai",
+              "credentialType": "system",
+              "success": true,
+              "statusCode": 200
+            }
+          ]
+        }
+      ],
+      "totalProviderAttemptCount": 1
+    },
+    "cost": "0.00007",
+    "marketCost": "0.00007",
+    "generationId": "gen_01M8Q892QRZG4F84RPCRW33TYS"
+  },
+  "primaryUnavailable": {
+    "routing": {
+      "originalModelId": "anthropic/claude-haiku-5.5",
+      "resolvedProvider": "anthropic",
+      "fallbacksAvailable": [],
+      "canonicalSlug": "anthropic/claude-haiku-5.5",
+      "finalProvider": "anthropic",
+      "modelAttemptCount": 2,
+      "modelAttempts": [
+        {
+          "canonicalSlug": "openai/gpt-6.2-sol",
+          "success": false,
+          "providerAttemptCount": 0,
+          "providerAttempts": []
+        },
+        {
+          "canonicalSlug": "anthropic/claude-haiku-5.5",
+          "success": true,
+          "providerAttemptCount": 1,
+          "providerAttempts": [
+            {
+              "provider": "anthropic",
+              "credentialType": "system",
+              "success": true,
+              "statusCode": 200
+            }
+          ]
+        }
+      ],
+      "totalProviderAttemptCount": 1
+    },
+    "cost": "0.0000035",
+    "marketCost": "0.0000035",
+    "generationId": "gen_01M8Q89986EMQX1N6KVDK7EP5V"
+  },
+  "primaryRejected": {
+    "routing": {
+      "canonicalSlug": "anthropic/claude-haiku-5.5",
+      "finalProvider": "anthropic",
+      "modelAttempts": [
+        {
+          "canonicalSlug": "openai/gpt-6.2-sol",
+          "success": false,
+          "providerAttemptCount": 3,
+          "providerAttempts": [
+            {
+              "provider": "openai",
+              "credentialType": "system",
+              "success": false,
+              "error": "Invalid value: 'bogus'. Supported values are: 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', and 'max'.",
+              "statusCode": 400
+            },
+            {
+              "provider": "bedrock",
+              "credentialType": "system",
+              "success": false,
+              "error": "Invalid value: 'bogus'. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'.",
+              "statusCode": 400
+            },
+            {
+              "provider": "azure",
+              "credentialType": "system",
+              "success": false,
+              "error": "Invalid value: 'bogus'. Supported values are: 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', and 'max'.",
+              "statusCode": 400,
+              "inferenceEndpoint": {
+                "slug": "global",
+                "scope": "global"
+              }
+            }
+          ]
+        },
+        {
+          "canonicalSlug": "anthropic/claude-haiku-5.5",
+          "success": true,
+          "providerAttemptCount": 1,
+          "providerAttempts": [
+            {
+              "provider": "anthropic",
+              "credentialType": "system",
+              "success": true,
+              "statusCode": 200
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

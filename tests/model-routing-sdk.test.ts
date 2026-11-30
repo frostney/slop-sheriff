@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
-import { asSchema, type ModelMessage } from "ai";
+import { describe, expect, spyOn, test } from "bun:test";
+import { asSchema, streamText, type LanguageModel, type ModelMessage } from "ai";
+import type { ProviderOptions } from "@ai-sdk/provider-utils";
 import agent from "../agent/agent";
 import { requireReviewLane, reviewRouteState } from "../agent/lib/review-route";
 import { reviewAxes } from "../src/review/axes";
@@ -53,18 +54,23 @@ function sdkChild(message: string) {
   return { context, messages };
 }
 
-function resolveModel(context: ContextContainer, messages: readonly ModelMessage[]) {
+function resolveSelection(context: ContextContainer, messages: readonly ModelMessage[]) {
   const model = agent.model;
   if (typeof model !== "object" || !("events" in model)) throw new Error("Expected dynamic routing");
   const callback = model.events["step.started"];
   if (!callback) throw new Error("Expected step model selection");
   const selected = contextStorage.run(context, () => callback({ type: "step.started" }, buildResolveContext(context, messages)));
-  // The agent wraps the Gateway model to log its routing; compare by identity.
   if (typeof selected !== "object" || selected === null || !("model" in selected)) throw new Error("Expected a model selection");
-  const { model: wrapped, ...rest } = selected as { readonly model: unknown };
+  const { model: wrapped, ...rest } = selected as unknown as { readonly model: unknown; readonly modelOptions?: { readonly providerOptions: ProviderOptions } };
   if (typeof wrapped !== "object" || wrapped === null || !("provider" in wrapped) || wrapped.provider !== "gateway"
-    || !("modelId" in wrapped)) throw new Error("Expected a wrapped Gateway model");
-  return { ...rest, model: wrapped.modelId };
+    || !("modelId" in wrapped) || typeof wrapped.modelId !== "string") throw new Error("Expected a wrapped Gateway model");
+  return { ...rest, model: wrapped as LanguageModel & { readonly modelId: string } };
+}
+
+// The agent wraps the Gateway model to log its routing; compare routes by model identity.
+function resolveModel(context: ContextContainer, messages: readonly ModelMessage[]) {
+  const { model, ...rest } = resolveSelection(context, messages);
+  return { ...rest, model: model.modelId };
 }
 
 describe("installed Eve child-session routing", () => {
@@ -134,5 +140,47 @@ describe("installed Eve child-session routing", () => {
     }])).toThrow("missing its routing envelope");
     const invented = sdkChild('<known-good-review-routing>{"role":"lane","axis":"correctness"}</known-good-review-routing>');
     expect(() => resolveModel(invented.context, invented.messages)).toThrow("Unknown review axis");
+  });
+
+  test("routes the selected model through the routing log with the string model's exact Gateway request", async () => {
+    const requests: { url: string; headers: Record<string, string>; body: unknown }[] = [];
+    const routing = { routing: { canonicalSlug: "openai/gpt-6.1-sol", finalProvider: "openai", modelAttempts: [
+      { canonicalSlug: "openai/gpt-6.2-sol", success: false, providerAttempts: [{ provider: "openai", success: false, statusCode: 503 }] },
+      { canonicalSlug: "openai/gpt-6.1-sol", success: true, providerAttempts: [{ provider: "openai", success: true, statusCode: 200 }] },
+    ] }, generationId: "gen_agent" };
+    const fetcher = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ url: String(input), headers: Object.fromEntries(new Headers(init?.headers).entries()), body: JSON.parse(String(init?.body)) });
+      return new Response([
+        { type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "OK" }, { type: "text-end", id: "t" },
+        { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+          providerMetadata: { gateway: routing } },
+      ].map(part => `data: ${JSON.stringify(part)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+    }, { preconnect: () => {} }));
+    const logged: unknown[] = [];
+    const info = spyOn(console, "info").mockImplementation((line: unknown) => { logged.push(JSON.parse(String(line))); });
+    const key = process.env.AI_GATEWAY_API_KEY;
+    process.env.AI_GATEWAY_API_KEY = "fixture-key";
+    try {
+      const { context, messages } = sdkChild(routingEnvelope({ role: "lane", axis: "engineering-quality", attempt: 0 }));
+      const selected = resolveSelection(context, messages);
+      const providerOptions = selected.modelOptions?.providerOptions;
+      if (providerOptions === undefined) throw new Error("Expected routed provider options");
+      // Eve adds Gateway auto caching only to a model id string, so the wrapped
+      // model keeps the string's request only while routing sets it itself.
+      expect(providerOptions).toHaveProperty("gateway.caching", "auto");
+      expect(await streamText({ model: selected.model, prompt: "Reply.", providerOptions }).text).toBe("OK");
+      expect(await streamText({ model: selected.model.modelId, prompt: "Reply.", providerOptions }).text).toBe("OK");
+      expect(requests).toHaveLength(2);
+      expect(requests[0]).toEqual(requests[1]);
+      expect(logged).toEqual([expect.objectContaining({
+        event: "known-good-review.model.routing", generationId: "gen_agent", requestedModel: "openai/gpt-5.6-sol",
+        servedModel: "openai/gpt-6.1-sol", fallbackUsed: true,
+      })]);
+    } finally {
+      fetcher.mockRestore();
+      info.mockRestore();
+      if (key === undefined) delete process.env.AI_GATEWAY_API_KEY;
+      else process.env.AI_GATEWAY_API_KEY = key;
+    }
   });
 });

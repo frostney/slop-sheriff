@@ -1,3 +1,4 @@
+import { GatewayError } from "@ai-sdk/gateway";
 import { gateway, wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from "ai";
 
 // AI Gateway reports in `providerMetadata.gateway.routing` which models and
@@ -5,27 +6,38 @@ import { gateway, wrapLanguageModel, type LanguageModel, type LanguageModelMiddl
 // `cost` and `generationId` from provider metadata on its instrumentation and
 // step events, so the routing record is read here, at the model boundary.
 // The SDK's response model id stays the requested model after a fallback.
+//
+// Like the rest of the app's telemetry, the record carries no free text from
+// providers: an attempt is described by provider, status code and success.
 
-const providerErrorLimit = 200;
+export interface GatewayRoutingAttempt {
+  readonly model: string | null;
+  readonly success: boolean | null;
+  readonly providers: readonly {
+    readonly provider: string | null;
+    readonly statusCode: number | null;
+    readonly success: boolean | null;
+  }[];
+}
 
-export interface GatewayRoutingRecord {
+export type GatewayRoutingRecord = {
   readonly event: "known-good-review.model.routing";
   readonly generationId: string | null;
   readonly requestedModel: string;
-  readonly servedModel: string | null;
-  readonly servedProvider: string | null;
-  readonly fallbackUsed: boolean;
-  readonly attempts: readonly {
-    readonly model: string | null;
-    readonly success: boolean | null;
-    readonly providers: readonly {
-      readonly provider: string | null;
-      readonly statusCode: number | null;
-      readonly success: boolean | null;
-      readonly error: string | null;
-    }[];
-  }[];
-}
+} & (
+  | {
+    readonly outcome: "succeeded";
+    readonly servedModel: string | null;
+    readonly servedProvider: string | null;
+    readonly fallbackUsed: boolean | null;
+    readonly attempts: readonly GatewayRoutingAttempt[];
+  }
+  | {
+    readonly outcome: "failed";
+    readonly error: string;
+    readonly statusCode: number | null;
+  }
+);
 
 type JsonRecord = Readonly<Record<string, unknown>>;
 
@@ -54,33 +66,50 @@ export function gatewayRoutingRecord(
   const metadata = record(record(providerMetadata)?.gateway);
   const routing = record(metadata?.routing);
   if (metadata === null || routing === null) return null;
-  const attempts = list(routing.modelAttempts).map((entry) => {
+  const attempts: GatewayRoutingAttempt[] = list(routing.modelAttempts).map((entry) => {
     const attempt = record(entry);
     return {
       model: text(attempt?.canonicalSlug),
       success: flag(attempt?.success),
       providers: list(attempt?.providerAttempts).map((providerEntry) => {
         const provider = record(providerEntry);
-        const error = text(provider?.error);
         return {
           provider: text(provider?.provider),
           statusCode: typeof provider?.statusCode === "number" ? provider.statusCode : null,
           success: flag(provider?.success),
-          error: error === null ? null : error.slice(0, providerErrorLimit),
         };
       }),
     };
   });
-  const served = [...attempts].reverse().find(attempt => attempt.success === true);
-  const servedModel = served?.model ?? text(routing.canonicalSlug);
+  // The Gateway tries the chain in order and stops at the first success, so
+  // the served model is the successful attempt. Its top-level canonicalSlug
+  // names the served model too (observed 30 Nov 2026 on a fallback call).
+  const servedModel = attempts.find(attempt => attempt.success === true)?.model
+    ?? text(routing.canonicalSlug);
+  // Compare against the Gateway's own name for the first model it tried, so
+  // a requested alias that the catalog normalizes is not read as a fallback.
+  const firstModel = attempts[0]?.model ?? requestedModel;
   return {
     event: "known-good-review.model.routing",
     generationId: text(metadata.generationId),
     requestedModel,
+    outcome: "succeeded",
     servedModel,
     servedProvider: text(routing.finalProvider),
-    fallbackUsed: servedModel !== null && servedModel !== requestedModel,
+    fallbackUsed: servedModel === null ? null : servedModel !== firstModel,
     attempts,
+  };
+}
+
+export function gatewayFailureRecord(requestedModel: string, error: unknown): GatewayRoutingRecord {
+  const gatewayError = GatewayError.isInstance(error) ? error : null;
+  return {
+    event: "known-good-review.model.routing",
+    generationId: gatewayError?.generationId ?? null,
+    requestedModel,
+    outcome: "failed",
+    error: error instanceof Error ? error.name : "unknown",
+    statusCode: gatewayError?.statusCode ?? null,
   };
 }
 
@@ -89,14 +118,19 @@ function logRouting(requestedModel: string, providerMetadata: unknown): void {
   if (routing !== null) console.info(JSON.stringify(routing));
 }
 
+function logFailure(requestedModel: string, error: unknown): never {
+  console.info(JSON.stringify(gatewayFailureRecord(requestedModel, error)));
+  throw error;
+}
+
 export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
   async wrapGenerate({ doGenerate, model }) {
-    const result = await doGenerate();
+    const result = await Promise.resolve(doGenerate()).catch((error: unknown) => logFailure(model.modelId, error));
     logRouting(model.modelId, result.providerMetadata);
     return result;
   },
   async wrapStream({ doStream, model }) {
-    const { stream, ...rest } = await doStream();
+    const { stream, ...rest } = await Promise.resolve(doStream()).catch((error: unknown) => logFailure(model.modelId, error));
     return {
       ...rest,
       stream: stream.pipeThrough(new TransformStream({
@@ -111,9 +145,14 @@ export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
 
 /**
  * The Gateway model for `modelId`, logging how AI Gateway routed each call.
- * Eve treats a wrapped model with provider `gateway` like the model id string:
- * it resolves the same catalog entry, headers and provider options, so the
- * request on the wire is unchanged.
+ *
+ * Eve resolves a wrapped model whose provider is `gateway` through the same
+ * catalog entry, attribution headers and provider safety identifier as the
+ * model id string. One difference remains: Eve adds `gateway.caching: "auto"`
+ * only for a string model, so the request on the wire stays the same only
+ * while `selectRoutedModel` sets that option itself.
+ * `tests/model-routing-sdk.test.ts` checks the routed request against the
+ * string model's.
  */
 export function reviewGatewayModel(
   modelId: string,
