@@ -80,7 +80,7 @@ describe("installed Eve child-session routing", () => {
       const { context, messages } = sdkChild(`${routingEnvelope(route)}\nReview the evidence.`);
       const selected = await resolveModel(context, messages);
       expect(selected).toMatchObject({
-        model: route.role === "scout" ? "openai/gpt-5.6-luna"
+        model: route.role === "scout" ? "openai/gpt-6-luna"
           : route.role === "lane" && route.axis === "deduplication" ? "moonshotai/kimi-k3"
             : "openai/gpt-5.6-sol",
       });
