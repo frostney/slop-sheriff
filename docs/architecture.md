@@ -318,11 +318,14 @@ For a `-thinking` id without one, Eve would send a string as the base model,
 while the wrapped model sends the id as configured. The wrapper
 does change Eve's `$eve.model` run attribute to `gateway/<model id>`.
 The same wrapper bounds tool errors longer than 4,000 characters in the prompt
-it sends, keeping their start and end. A tool call whose input is not valid
-JSON otherwise returns an error that embeds the whole raw input, and Eve
-re-sends it on every later step (the 28 Nov runaway). The stored history keeps
-the full text, and the bound is deterministic, so the prompt cache still
-matches from step to step.
+it sends. A tool call whose input does not parse as JSON, or does not match the
+tool's schema, gets an error that repeats the whole input before its
+diagnostic, and Eve re-sends that error on every later step; while reviewing
+PR #52 on 28 Nov, a 400,000-character echo was re-sent on each step of one
+lane. The bound keeps the start and end of the echoed input and the whole
+diagnostic after `Error message:`. The stored history keeps the full text,
+and the bound is deterministic, so the prompt cache still matches from step to
+step.
 
 The application uses Eve's native root input quota: 40,000,000 provider-reported
 tokens in installed Eve 0.52.5. The separate output guard remains 512,000 tokens.
