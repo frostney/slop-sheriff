@@ -3,9 +3,11 @@ import { gateway, wrapLanguageModel, type LanguageModel, type LanguageModelMiddl
 import { toolErrorBoundMiddleware } from "./tool-error-bound";
 
 // AI Gateway reports in `providerMetadata.gateway.routing` which models and
-// providers it tried for a call and which one served it. Eve keeps only
-// `cost` and `generationId` from provider metadata on its instrumentation and
-// step events, so the routing record is read here, at the model boundary.
+// providers it tried for a call and which one served it. Eve passes on only
+// `cost` and `generationId` from provider metadata on step events and to
+// instrumentation providers that do not record outputs, as this app's do not
+// (agent/instrumentation/observations.ts), so the routing record is read here,
+// at the model boundary.
 // The SDK's response model id stays the requested model after a fallback.
 //
 // Like the rest of the app's telemetry, the record carries no free text from
@@ -119,25 +121,46 @@ function logRouting(requestedModel: string, providerMetadata: unknown): void {
   if (routing !== null) console.info(JSON.stringify(routing));
 }
 
-function logFailure(requestedModel: string, error: unknown): never {
+function logFailure(requestedModel: string, error: unknown): void {
   console.info(JSON.stringify(gatewayFailureRecord(requestedModel, error)));
+}
+
+function rethrowLogged(requestedModel: string, error: unknown): never {
+  logFailure(requestedModel, error);
   throw error;
+}
+
+class StreamEndedWithoutFinishError extends Error {
+  override readonly name = "StreamEndedWithoutFinishError";
 }
 
 export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
   async wrapGenerate({ doGenerate, model }) {
-    const result = await Promise.resolve(doGenerate()).catch((error: unknown) => logFailure(model.modelId, error));
+    const result = await Promise.resolve(doGenerate()).catch((error: unknown) => rethrowLogged(model.modelId, error));
     logRouting(model.modelId, result.providerMetadata);
     return result;
   },
   async wrapStream({ doStream, model }) {
-    const { stream, ...rest } = await Promise.resolve(doStream()).catch((error: unknown) => logFailure(model.modelId, error));
+    const { stream, ...rest } = await Promise.resolve(doStream()).catch((error: unknown) => rethrowLogged(model.modelId, error));
+    // A stream can also fail after it opened: as an error part, or by ending
+    // without a finish part. A stream that errors or is aborted outright
+    // surfaces to Eve as a failed model call instead.
+    let settled = false;
     return {
       ...rest,
       stream: stream.pipeThrough(new TransformStream({
         transform(part, controller) {
-          if (part.type === "finish") logRouting(model.modelId, part.providerMetadata);
+          if (!settled && part.type === "finish") {
+            settled = true;
+            logRouting(model.modelId, part.providerMetadata);
+          } else if (!settled && part.type === "error") {
+            settled = true;
+            logFailure(model.modelId, part.error);
+          }
           controller.enqueue(part);
+        },
+        flush() {
+          if (!settled) logFailure(model.modelId, new StreamEndedWithoutFinishError());
         },
       })),
     };
@@ -150,11 +173,15 @@ export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
  *
  * Eve resolves a wrapped model whose provider is `gateway` through the same
  * catalog entry, attribution headers and provider safety identifier as the
- * model id string. One difference remains: Eve adds `gateway.caching: "auto"`
- * only for a string model, so the request on the wire stays the same only
- * while `selectRoutedModel` sets that option itself.
- * `tests/model-routing-sdk.test.ts` checks the routed request against the
- * string model's.
+ * model id string. Two differences remain:
+ * - Eve adds `gateway.caching: "auto"` only for a string model, so the request
+ *   stays the same only while `selectRoutedModel` sets that option itself.
+ * - Eve strips a `-thinking` suffix from a string id whose exact slug its
+ *   catalog lacks; a model object keeps its id. The pre-dispatch validator
+ *   admits only ids listed in /v1/models, and on 30 Nov 2026 every
+ *   `-thinking` id listed there was also an exact catalog slug.
+ * `tests/model-routing-sdk.test.ts` checks both through Eve's own model
+ * selection and the routed request against the string model's.
  */
 export function reviewGatewayModel(
   modelId: string,

@@ -299,9 +299,11 @@ using any measurement as an acceptance gate. Generation lookup failures are
 visible but do not expose prompts or source. Each metadata request has a
 five-second timeout; unresolved records remain pending. Completed, failed and
 cancelled turns release their transient tracking and flush observed usage.
-A `model.completed` record names the served model only once the generation
-lookup resolves; until then `actualModel` and `fallbackUsed` are null, because
-the SDK reports the requested model even after a Gateway fallback.
+A `model.completed` record takes the served model from the generation lookup,
+because the SDK reports the requested model even after a Gateway fallback. A
+call the Gateway returned no generation id for has nothing to look up, so its
+record is logged at once with `actualModel` and `fallbackUsed` null, and it
+cannot be joined to a routing record either.
 
 Eve passes on only the Gateway's cost and generation id, so the agent wraps
 its Gateway model in `src/models/gateway-routing.ts`. Each call logs
@@ -310,7 +312,10 @@ and served model, the final provider, and every model and provider attempt
 with its status code. A call that every model failed logs the error class,
 status code and generation id instead. Provider error text is never logged.
 The wrapper leaves the Gateway request unchanged while routing sets
-`gateway.caching: "auto"` itself, which Eve adds only to model id strings. It
+`gateway.caching: "auto"` itself, which Eve adds only to model id strings, and
+while every configured `-thinking` id is an exact slug in Eve's model catalog.
+For a `-thinking` id without one, Eve would send a string as the base model,
+while the wrapped model sends the id as configured. The wrapper
 does change Eve's `$eve.model` run attribute to `gateway/<model id>`.
 The same wrapper bounds tool errors longer than 4,000 characters in the prompt
 it sends, keeping their start and end. A tool call whose input is not valid

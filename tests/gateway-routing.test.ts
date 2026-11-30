@@ -99,6 +99,31 @@ describe("Gateway routing log", () => {
     }
   });
 
+  test("logs a failed record when an open stream fails or ends without finishing", async () => {
+    const cases = [
+      [sse([{ type: "error", error: { type: "overloaded_error" } }]), "unknown"],
+      [sse([{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "partial" }]), "StreamEndedWithoutFinishError"],
+    ] as const;
+    for (const [response, error] of cases) {
+      logged = [];
+      const provider = gatewayResponding(() => response.clone());
+      await streamText({ model: reviewGatewayModel("openai/gpt-6.2-sol", provider), prompt: "Reply.", maxRetries: 0, onError: () => {} }).consumeStream();
+      expect(logged).toEqual([{
+        event: "known-good-review.model.routing", generationId: null, requestedModel: "openai/gpt-6.2-sol",
+        outcome: "failed", error, statusCode: null,
+      }]);
+    }
+  });
+
+  test("takes the served model from the successful attempt over the top-level slug", () => {
+    expect(gatewayRoutingRecord("openai/gpt-6.2-sol", { gateway: { routing: {
+      canonicalSlug: "openai/gpt-6.2-sol", modelAttempts: [
+        { canonicalSlug: "openai/gpt-6.2-sol", success: false, providerAttempts: [] },
+        { canonicalSlug: "openai/gpt-6.1-sol", success: true, providerAttempts: [] },
+      ],
+    } } })).toMatchObject({ servedModel: "openai/gpt-6.1-sol", fallbackUsed: true });
+  });
+
   test("reads the served model from the top-level slug when no attempt reports success", () => {
     expect(gatewayRoutingRecord("openai/gpt-6.2-sol", { gateway: { routing: {
       canonicalSlug: "anthropic/claude-haiku-5.5", modelAttempts: [{ canonicalSlug: "openai/gpt-6.2-sol" }],
