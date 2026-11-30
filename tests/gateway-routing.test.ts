@@ -99,6 +99,25 @@ describe("Gateway routing log", () => {
     }
   });
 
+  test("logs nothing for a call its caller aborted before the Gateway answered", async () => {
+    const provider = createGateway({ apiKey: "fixture-key", fetch: ((_url: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        // Never answers; rejects once the caller aborts, as fetch does.
+        if (init?.signal?.aborted) reject(init.signal.reason);
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      })) as unknown as typeof fetch });
+    for (const run of [
+      (abortSignal: AbortSignal) => streamText({ model: reviewGatewayModel("openai/gpt-6.2-sol", provider), prompt: "Reply.", maxRetries: 0, abortSignal, onError: () => {} }).consumeStream(),
+      (abortSignal: AbortSignal) => generateText({ model: reviewGatewayModel("openai/gpt-6.2-sol", provider), prompt: "Reply.", maxRetries: 0, abortSignal }).catch(() => {}),
+    ]) {
+      const controller = new AbortController();
+      const call = run(controller.signal);
+      setTimeout(() => controller.abort(), 10);
+      await call;
+    }
+    expect(logged).toEqual([]);
+  });
+
   test("logs a failed record when an open stream fails or ends without finishing", async () => {
     const cases = [
       [sse([{ type: "error", error: { type: "overloaded_error" } }]), "unknown"],

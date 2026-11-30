@@ -310,7 +310,8 @@ its Gateway model in `src/models/gateway-routing.ts`. Each call logs
 `known-good-review.model.routing` with the same `generationId`: the requested
 and served model, the final provider, and every model and provider attempt
 with its status code. A call that every model failed logs the error class,
-status code and generation id instead. Provider error text is never logged.
+status code and generation id instead, and a call its caller aborted logs
+nothing. Provider error text is never logged.
 The wrapper leaves the Gateway request unchanged while routing sets
 `gateway.caching: "auto"` itself, which Eve adds only to model id strings, and
 while every configured `-thinking` id is an exact slug in Eve's model catalog.

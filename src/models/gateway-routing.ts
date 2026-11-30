@@ -125,8 +125,11 @@ function logFailure(requestedModel: string, error: unknown): void {
   console.info(JSON.stringify(gatewayFailureRecord(requestedModel, error)));
 }
 
-function rethrowLogged(requestedModel: string, error: unknown): never {
-  logFailure(requestedModel, error);
+// An aborted call was cancelled by its caller, not failed by the Gateway, and
+// @ai-sdk/gateway reports the abort as a GatewayResponseError with status 500.
+// Log nothing for it rather than a status the Gateway never returned.
+function rethrowLogged(requestedModel: string, error: unknown, abortSignal: AbortSignal | undefined): never {
+  if (abortSignal?.aborted !== true) logFailure(requestedModel, error);
   throw error;
 }
 
@@ -135,13 +138,15 @@ class StreamEndedWithoutFinishError extends Error {
 }
 
 export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
-  async wrapGenerate({ doGenerate, model }) {
-    const result = await Promise.resolve(doGenerate()).catch((error: unknown) => rethrowLogged(model.modelId, error));
+  async wrapGenerate({ doGenerate, model, params }) {
+    const result = await Promise.resolve(doGenerate())
+      .catch((error: unknown) => rethrowLogged(model.modelId, error, params.abortSignal));
     logRouting(model.modelId, result.providerMetadata);
     return result;
   },
-  async wrapStream({ doStream, model }) {
-    const { stream, ...rest } = await Promise.resolve(doStream()).catch((error: unknown) => rethrowLogged(model.modelId, error));
+  async wrapStream({ doStream, model, params }) {
+    const { stream, ...rest } = await Promise.resolve(doStream())
+      .catch((error: unknown) => rethrowLogged(model.modelId, error, params.abortSignal));
     // A stream can also fail after it opened: as an error part, or by ending
     // without a finish part. A stream that errors or is aborted outright
     // surfaces to Eve as a failed model call instead.
