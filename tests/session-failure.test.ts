@@ -87,7 +87,7 @@ function fakeGitHub(
           const matching = runs.filter((run) =>
             run.name === name && (run.headSha ?? "head") === listed[1])
             .map((run) => ({ external_id: `${run.name}:7:${run.headSha ?? "head"}`, ...run }));
-          return Response.json({ total_count: matching.length, check_runs: matching });
+          return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching }), "url", { value: url.href });
         }
         const update = url.pathname.match(/^\/repos\/acme\/widget\/check-runs\/(\d+)$/);
         if (method === "PATCH" && update) {

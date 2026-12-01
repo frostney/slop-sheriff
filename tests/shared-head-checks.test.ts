@@ -83,7 +83,7 @@ function fakeGitHub() {
           const visible = url.searchParams.get("filter") === "all"
             ? named
             : named.filter((run) => run.completedAt === null || run.completedAt === newest);
-          return Response.json({ total_count: visible.length, check_runs: visible });
+          return Object.defineProperty(Response.json({ total_count: visible.length, check_runs: visible }), "url", { value: url.href });
         }
         if (method === "POST" && url.pathname === "/repos/acme/widget/check-runs") {
           const run: Run = {

@@ -300,38 +300,40 @@ export function checkRunPullRequest(externalId: string | null | undefined): numb
 }
 
 /**
- * The newest review check run with this name that belongs to the pull
- * request. Check runs live on a commit, and pull requests can share a head
+ * This pull request's review check runs with this name on its head, newest
+ * first. Check runs live on a commit, and pull requests can share a head
  * commit, so a run is only this pull request's when its external id names it.
  * `filter=all` also lists completed runs that a newer completion on the same
  * commit, such as another pull request's, would otherwise hide.
  */
-async function latestCheck(
+export async function reviewCheckRuns(
   octokit: OctokitClient,
   context: CheckTarget,
   name = checkName,
 ) {
   const names = [...new Set([name, name.replace(/^slop-sheriff(?= \/|$)/, legacyCheckName)])];
-  const listed = await Promise.all(names.map(async (check_name) => {
-    const runs = [];
-    for (let page = 1; ; page += 1) {
-      const { data } = await octokit.rest.checks.listForRef({
-        owner: context.owner,
-        repo: context.repo,
-        ref: context.headSha,
-        check_name,
-        filter: "all",
-        per_page: 100,
-        page,
-      });
-      runs.push(...data.check_runs);
-      if (data.check_runs.length < 100) return runs;
-    }
-  }));
+  const listed = await Promise.all(names.map((check_name) =>
+    octokit.paginate(octokit.rest.checks.listForRef, {
+      owner: context.owner,
+      repo: context.repo,
+      ref: context.headSha,
+      check_name,
+      filter: "all",
+      per_page: 100,
+    })));
   return listed.flat()
     .filter((check) =>
       names.includes(check.name) && checkRunPullRequest(check.external_id) === context.pullRequest)
-    .sort((left, right) => right.id - left.id)[0];
+    .sort((left, right) => right.id - left.id);
+}
+
+/** The newest of this pull request's review check runs with this name. */
+async function latestCheck(
+  octokit: OctokitClient,
+  context: CheckTarget,
+  name = checkName,
+) {
+  return (await reviewCheckRuns(octokit, context, name))[0];
 }
 
 async function upsertCheck(

@@ -30,7 +30,7 @@ test.each([false, true])("failed review check never claims completion (existing 
   const writes: unknown[] = [];
   const octokit = new Octokit({ request: { fetch: async (_resource: Request | string | URL, init?: RequestInit) => {
     if ((init?.method ?? "GET") === "GET") {
-      return json({ check_runs: existing ? [{ id: 123, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial" }] : [] });
+      return json({ total_count: existing ? 1 : 0, check_runs: existing ? [{ id: 123, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial" }] : [] });
     }
     writes.push(JSON.parse(String(init?.body)));
     return json({ id: 123, html_url: "https://github.com/acme/widget/runs/123" });
@@ -122,10 +122,11 @@ interface CapturedRequest {
 }
 
 function json(value: unknown, status = 200): Response {
-  return Response.json(value, {
+  // A fetched response carries its URL, which Octokit's paginate reads.
+  return Object.defineProperty(Response.json(value, {
     headers: { "content-type": "application/json" },
     status,
-  });
+  }), "url", { value: "https://api.github.com/fixture" });
 }
 
 function graphqlOperation(body: unknown): string {
@@ -231,7 +232,7 @@ describe("GitHub publication lifecycle", () => {
             head: { sha: ++headReads >= changedOnRead ? "new-head" : "head" },
           });
           if (path.endsWith("/files")) return json([]);
-          if (method === "GET" && path.endsWith("/check-runs")) return json({ check_runs: [] });
+          if (method === "GET" && path.endsWith("/check-runs")) return json({ total_count: 0, check_runs: [] });
           if (method === "POST" && path.endsWith("/check-runs")) return json({ id: 1, html_url: "https://github.com/acme/widget/runs/1" });
           if (method === "GET" && path.endsWith("/issues/7/comments")) return json([]);
           if (method === "POST" && path.endsWith("/issues/7/comments")) return json({ id: 401, user: botUser });
