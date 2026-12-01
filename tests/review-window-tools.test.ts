@@ -7,6 +7,7 @@ import {
   coordinatorReviewSteps,
   reviewLaneProbeSteps,
   reviewWindowDenial,
+  ungatedTools,
 } from "../src/review/probe-window";
 import { ContextContainer, contextStorage } from "./fixtures/eve-context";
 
@@ -55,7 +56,7 @@ describe("review windows", () => {
     expect(registeredTools).toContain("bash");
     for (const window of ["lane", "coordinator"] as const) {
       const unclassified = registeredTools.filter((name) =>
-        !finishingTools.has(name) && reviewWindowDenial(window, name) === null &&
+        !finishingTools.has(name) && !ungatedTools.has(name) && reviewWindowDenial(window, name) === null &&
         // The coordinator still publishes; a lane still delegates nothing it could reach.
         !(window === "coordinator" && name === "publish_review") &&
         !(window === "lane" && ["agent", "sleep", "workflow"].includes(name)));
@@ -64,7 +65,7 @@ describe("review windows", () => {
   });
 
   test("a closed window denies inspection with the action the role must take", () => {
-    for (const name of ["bash", "read_file", "write_file", "edit_file", "web_fetch", "web_search", "eve__skill"]) {
+    for (const name of ["bash", "read_file", "write_file", "edit_file", "web_fetch", "read_review_evidence", "verify_review_head"]) {
       expect(reviewWindowDenial("lane", name)?.reason).toContain("Call review_lane_checkpoint with operation write");
       expect(reviewWindowDenial("coordinator", name)?.reason).toContain("call assemble_review_report");
     }
@@ -78,6 +79,10 @@ describe("review windows", () => {
         .toEqual([name, null, null]);
     }
     expect(reviewWindowDenial(null, "bash")).toBeNull();
+    // What Eve's approval policy cannot reach is not claimed as denied.
+    for (const name of ungatedTools) {
+      expect([name, reviewWindowDenial("lane", name), reviewWindowDenial("coordinator", name)]).toEqual([name, null, null]);
+    }
   });
 
   test("the agent-wide approval policy reads the window the model call recorded", async () => {

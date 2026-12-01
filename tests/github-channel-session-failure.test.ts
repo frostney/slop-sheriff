@@ -164,7 +164,7 @@ test("the registered channel handler concludes the failed attempt's checks from 
       type: "session.ended",
       data: {
         outcome: "failed",
-        error: { code: "FatalError", name: "FatalError", message: "Step failed after 3 retries", id: "a24f285c" },
+        error: { code: "FatalError", message: "Step failed after 3 retries", id: "a24f285c" },
       },
     } as Parameters<typeof githubChannelEvents["session.ended"]>[0],
     { channel: channelContext, session: { id: "wrun_test" } } as unknown as Parameters<typeof githubChannelEvents["session.ended"]>[1],

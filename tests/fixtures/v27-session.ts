@@ -27,23 +27,6 @@ export class RecordedSession {
     return event;
   }
 
-  /** The events of one completed model run of the turn. */
-  modelRun(turnId: string, runId: string, input: {
-    readonly modelId: string;
-    readonly generationId?: string;
-    readonly usage?: Record<string, number>;
-    readonly outcome?: "completed" | "failed";
-  }): void {
-    const scope = { turnId, runId };
-    this.record("model.requested", { runId, owner: { turnId } }, scope);
-    this.record("model.started", { runId, modelId: input.modelId, attempt: 0 }, scope);
-    this.record("model.settled", {
-      runId, outcome: input.outcome ?? "completed", finishReason: "stop",
-      ...input.generationId ? { generationId: input.generationId } : {},
-    }, scope);
-    if (input.usage) this.record("usage.recorded", { owner: { runId }, kind: "model", usage: input.usage }, { turnId });
-  }
-
   /** A hook context for this session as of its latest event. */
   context(input: {
     readonly sessionId: string;

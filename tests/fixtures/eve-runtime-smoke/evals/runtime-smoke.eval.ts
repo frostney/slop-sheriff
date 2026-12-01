@@ -120,7 +120,8 @@ export default defineEval({
     // workflow call itself: nothing is dispatched and the turn goes on.
     const window = await t.send("KGR-EVAL-WINDOW-ROOT");
     window.expectOk();
-    window.calledTool("workflow", { status: "rejected", count: 1 });
+    window.calledTool("sleep", { status: "completed", count: 1 });
+    for (const name of ["workflow", "sleep", "agent"]) window.calledTool(name, { status: "rejected", count: 1 });
     t.check(window.reply, includes("WINDOW-DENIED"));
     t.check(requestingRun(window.view, "workflow"), equals(16));
     if (openedChildren(window).length > 0) throw new Error("The closed window dispatched a child");

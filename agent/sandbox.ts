@@ -18,8 +18,9 @@ export const reviewTemplateOptions = {
 } as const;
 
 /**
- * Review sessions are created with Vercel's default snapshot lifetime instead
- * (30 days after a snapshot's last use), so their own snapshots still expire.
+ * Review sessions are created with 30 days after a snapshot's last use,
+ * Vercel's documented default, so their own snapshots still expire. It is set
+ * explicitly because the template's options apply to sessions too.
  */
 export const reviewSessionOptions = {
   snapshotExpiration: 2_592_000_000,

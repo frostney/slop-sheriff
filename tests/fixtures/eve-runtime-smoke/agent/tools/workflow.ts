@@ -1,6 +1,7 @@
 import { defineWorkflowTool, toolOutput, type WorkflowToolContext } from "eve/tools";
 import { createHook, FatalError, getWorkflowMetadata } from "eve/workflow";
 import { orchestrateReview, reviewWorkflowInputSchema, type ReviewOrchestrationPlan } from "../../../../../src/review/orchestration";
+import { dispatchReviewChild } from "../../../../../agent/lib/review-dispatch";
 import { verifyReviewLaneReceipt } from "../../../../../agent/lib/review-workflow";
 import type { ReviewAxis } from "../../../../../src/review/axes";
 import { activeAxes, identity } from "../lib/orchestration";
@@ -17,15 +18,7 @@ export default defineWorkflowTool({
     const runId = getWorkflowMetadata().workflowRunId;
     if (typeof runId !== "string") throw new FatalError("Missing workflow run identity");
     return await orchestrateReview({ plan, invocationPrefix: runId,
-      call: async (dispatch) => {
-        const response = await ctx.agent("agent").send(dispatch.message, {
-          outputSchema: dispatch.outputSchema,
-          signal: ctx.abortSignal,
-        });
-        const result = await response.result();
-        if (result.status !== "completed") throw new Error(`Review child ${dispatch.key} ${result.status}`);
-        return result.data;
-      },
+      call: (dispatch) => dispatchReviewChild(ctx, dispatch),
       verifyLane: (raw, axis, attempt) => verifyLane(ctx, plan, raw, axis, attempt),
     });
   },

@@ -720,9 +720,11 @@ export const githubChannelEvents = {
   // create a second review surface.
   "content.completed": () => {},
   // A review asks no person anything: its tools never ask for approval, and
-  // a budget prompt is cancelled as it opens (agent/hooks/telemetry.ts), so
-  // no prompt is posted.
+  // a budget prompt is cancelled as it opens (agent/hooks/telemetry.ts). Eve's
+  // defaults post a prompt from both events, before any hook runs, so both
+  // are silenced.
   "interaction.opened": () => {},
+  committed: () => {},
   // Replaces Eve's default failure comment for a failed session. A durable
   // step that exhausts its retries ends the session as failed without a
   // failed turn, so this is the only handler that sees it; it tries to
@@ -743,7 +745,11 @@ export const githubChannelEvents = {
       },
     });
   },
-} satisfies NonNullable<Parameters<typeof githubChannel>[0]>["events"];
+} satisfies NonNullable<Parameters<typeof githubChannel>[0]>["events"] & {
+  // Eve's GitHub channel installs `committed` from its shared defaults; its
+  // public event map does not list the key, so it is typed here.
+  readonly committed: () => void;
+};
 
 const channel = githubChannel({
   botName: "slop-sheriff",

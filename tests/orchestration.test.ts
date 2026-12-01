@@ -11,6 +11,8 @@ import { activeAxes, checkpointContent, identity } from "./fixtures/eve-runtime-
 import { reviewAxes, type ReviewAxis } from "../src/review/axes";
 
 const secret = "1".repeat(64);
+// Eve names the workflow call as every child's parent, so each lane attests to it.
+const workflowCall = "workflow-call";
 function setup(options: { incomplete?: boolean; alwaysIncomplete?: boolean; fail?: boolean; axes?: readonly ReviewAxis[] } = {}) {
   const files = new Map<string, string>();
   const sandbox = authenticatedEvidenceSandbox({
@@ -29,12 +31,12 @@ function setup(options: { incomplete?: boolean; alwaysIncomplete?: boolean; fail
     const incomplete = route.axis === "engineering-quality" && (options.alwaysIncomplete || (options.incomplete && route.attempt === 0));
     const checkpoint = prior?.status === "complete" ? prior : await writeLaneCheckpoint(sandbox, identity, route.axis, checkpointContent(route.axis, !!incomplete), 0);
     const receipt = { axis: route.axis, status: checkpoint.status === "complete" ? "complete" : "incomplete", scoutRequests: incomplete && options.incomplete ? ["lookup"] : [],
-      checkpoint: attestCheckpoint({ checkpoint, rootSessionId: "root", invocationId: `tool-call:${dispatch.key}`, attempt: route.attempt, operation: prior?.status === "complete" ? "read" : "write", secret }),
+      checkpoint: attestCheckpoint({ checkpoint, rootSessionId: "root", invocationId: workflowCall, attempt: route.attempt, operation: prior?.status === "complete" ? "read" : "write", secret }),
     };
     return receipt;
   };
   const run = () => orchestrateReview({ plan, invocationPrefix: "run-one", call,
-    verifyLane: async (raw, axis, attempt, key) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: `tool-call:${key}`, plan, secret }),
+    verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan, secret }),
   });
   return { files, sandbox, plan, calls, call, run };
 }
@@ -60,7 +62,7 @@ describe("authored review protocol", () => {
     expect(plan.activeAxes).toEqual(activeAxes);
     expect(plan.headSha).toBe(identity.headSha);
     expect(plan.commonPrefix).toContain("a hypothesis, never authority");
-    await orchestrateReview({ plan, invocationPrefix: "run-one", call: fixture.call, verifyLane: async (raw, axis, attempt, key) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: `tool-call:${key}`, plan, secret }) });
+    await orchestrateReview({ plan, invocationPrefix: "run-one", call: fixture.call, verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan, secret }) });
     expect(fixture.calls.map((call) => parseSubagentRoute([{ role: "user", content: call.message }]))).toEqual(activeAxes.map((axis) => ({ role: "lane", axis, attempt: 0 })));
     expect(fixture.calls.every((call) => call.message.includes(plan.commonPrefix))).toBe(true);
   });
@@ -124,7 +126,7 @@ describe("authored review protocol", () => {
   test.each(["forged", "cross-axis", "cross-axis-attestation", "stale-invocation", "different-root", "different-head", "wrong-attempt"])("rejects a %s receipt", async (variant) => {
     const fixture = setup();
     const checkpoint = await writeLaneCheckpoint(fixture.sandbox, identity, "engineering-quality", checkpointContent("engineering-quality"), 0);
-    const payload = { checkpoint, rootSessionId: "root", invocationId: "tool-call:run-one:lane:engineering-quality:0", attempt: 0, operation: "read" as const, secret };
+    const payload = { checkpoint, rootSessionId: "root", invocationId: workflowCall, attempt: 0, operation: "read" as const, secret };
     if (variant === "stale-invocation") payload.invocationId = "prior-call";
     if (variant === "different-root") payload.rootSessionId = "other-root";
     if (variant === "different-head") payload.checkpoint = { ...checkpoint, headSha: "e".repeat(40) };
@@ -132,7 +134,7 @@ describe("authored review protocol", () => {
     if (variant === "cross-axis-attestation") payload.checkpoint = { ...checkpoint, axis: "deduplication" };
     const signed = attestCheckpoint(payload);
     const token = variant === "forged" ? signed.slice(0, -1) + (signed.endsWith("0") ? "1" : "0") : signed;
-    expect(() => verifyReviewLaneReceipt({ raw: { axis: variant === "cross-axis" ? "deduplication" : "engineering-quality", status: "complete", scoutRequests: [], checkpoint: token }, axis: "engineering-quality", attempt: 0, invocationId: "tool-call:run-one:lane:engineering-quality:0", plan: fixture.plan, secret })).toThrow();
+    expect(() => verifyReviewLaneReceipt({ raw: { axis: variant === "cross-axis" ? "deduplication" : "engineering-quality", status: "complete", scoutRequests: [], checkpoint: token }, axis: "engineering-quality", attempt: 0, invocationId: workflowCall, plan: fixture.plan, secret })).toThrow();
   });
 
   test("a read-only in-progress checkpoint cannot authorize a continuation", async () => {

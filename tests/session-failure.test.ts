@@ -633,11 +633,8 @@ test("the message excerpt never splits a character at its bound", () => {
 test("a failed session.ended reads as the failure the handler concludes, and a normal end as none", () => {
   expect(failedSessionEvent({
     outcome: "failed",
-    error: {
-      code: "FatalError", name: "FatalError", id: "a24f285c-d3d0-40e6-8c10-f9ea00484130",
-      message: recordedFailure.message,
-    },
-  }, recordedFailure.sessionId)).toEqual(recordedFailure);
+    error: { code: "FatalError", id: "a24f285c-d3d0-40e6-8c10-f9ea00484130", message: recordedFailure.message },
+  }, recordedFailure.sessionId)).toEqual({ ...recordedFailure, details: { errorId: "a24f285c-d3d0-40e6-8c10-f9ea00484130" } });
   expect(failedSessionEvent({ outcome: "completed" }, "s")).toBeNull();
   // A failure with no error still concludes, under a generic code.
   expect(failedSessionEvent({ outcome: "failed" }, "s")).toEqual({

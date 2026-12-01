@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChannelFrom } from "eve/channels";
+import { SessionNotActiveError } from "eve/sessions";
 import type { SessionAuthContext } from "eve/context";
 import {
   decodeReviewState,
@@ -214,6 +215,38 @@ describe("GitHub-owned state and telemetry", () => {
       auth: reviewAuth("full", "review-control-response"),
     });
     expect(events).toEqual(["send"]);
+  });
+
+  test("a first review, or one after the session ended, starts though there is nothing to end", async () => {
+    const events: string[] = [];
+    // Eve's end() on an address with no session throws its SessionNotActiveError.
+    const from = (() => ({
+      end: async () => {
+        events.push("end");
+        throw new SessionNotActiveError();
+      },
+      send: async () => {
+        events.push("send");
+        return {};
+      },
+    })) as unknown as ChannelFrom;
+    const routed = withFreshReviewSessions(from);
+    await routed("repo:1:pull:54").send("review", { auth: reviewAuth("full") });
+    expect(events).toEqual(["end", "send"]);
+
+    events.length = 0;
+    // Closing a pull request that never had a session neither throws nor starts one.
+    const closed = await routed("repo:1:pull:54").send("cleanup", {
+      auth: { ...reviewAuth("full"), attributes: { [reviewContextAttributes.plan]: "cleanup" } },
+    });
+    expect(events).toEqual(["end"]);
+    expect(closed.deliveryId).toBe("no-active-session:repo:1:pull:54");
+    // Any other failure to end still surfaces.
+    const failing = withFreshReviewSessions((() => ({
+      end: async () => { throw new Error("transport failed"); },
+      send: async () => ({}),
+    })) as unknown as ChannelFrom);
+    await expect(failing("repo:1:pull:55").send("review", { auth: reviewAuth("full") })).rejects.toThrow("transport failed");
   });
 
   test("ends the pull request's session when it closes or becomes a draft, with no turn", async () => {

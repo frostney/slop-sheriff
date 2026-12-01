@@ -1,6 +1,7 @@
 import { defineWorkflowTool, toolOutput, type WorkflowToolContext } from "eve/tools";
 import { createHook, FatalError, getWorkflowMetadata } from "eve/workflow";
 import { orchestrateReview, reviewWorkflowInputSchema, type ReviewOrchestrationPlan } from "../../src/review/orchestration";
+import { dispatchReviewChild } from "../lib/review-dispatch";
 import { reviewOrchestrationPlan, verifyReviewLaneReceipt } from "../lib/review-workflow";
 import type { ReviewAxis } from "../../src/review/axes";
 
@@ -17,19 +18,7 @@ export default defineWorkflowTool({
     if (typeof runId !== "string") throw new FatalError("Workflow run identity is unavailable");
     return await orchestrateReview({
       plan, invocationPrefix: runId,
-      call: async (dispatch) => {
-        // Each dispatch opens its own root-copy session; the key stays the
-        // application's identity for the lane's attested checkpoint.
-        const response = await ctx.agent("agent").send(dispatch.message, {
-          outputSchema: dispatch.outputSchema,
-          signal: ctx.abortSignal,
-        });
-        const result = await response.result();
-        if (result.status !== "completed") {
-          throw new Error(`Review child ${dispatch.key} ${result.status}${result.error ? `: ${result.error.message}` : ""}`);
-        }
-        return result.data;
-      },
+      call: (dispatch) => dispatchReviewChild(ctx, dispatch),
       verifyLane: (raw, axis, attempt) => verifyLane(ctx, plan, raw, axis, attempt),
     });
   },

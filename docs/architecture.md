@@ -85,7 +85,7 @@ The sixteen-dispatch limit includes new lanes and continuations; exhaustion
 fails closed without reducing coverage or silently raising the limit.
 
 After the root revalidates the exact PR
-head, an Eve `action.result` hook performs one application-owned preparation
+head, an Eve `call.settled` hook performs one application-owned preparation
 phase without putting preparation commands or raw patches in model history.
 Its immutable ledger binds the trusted repository, pull request, base, head,
 patch, plan, and execution revision to component digests for the classified
@@ -163,10 +163,13 @@ A lane's probe window closes after twelve model calls of its turn, and the
 coordinator's after sixteen in a full or delta review. Before each model call
 the dynamic model records whether a window has closed, and the agent-wide
 approval policy then denies calls that would reach new material: the shell,
-file and web tools, skill loading, evidence reads, memory and head
-verification, plus publishing for a lane and delegation, sleeping and the
-workflow for the coordinator. A denied call returns the action the role must
-take next. The tool list itself never changes, so the cached prompt prefix and
+file and web-fetch tools, evidence reads, memory and head verification, plus
+publishing for a lane and delegation, sleeping and the workflow for the
+coordinator. A denied call returns the action the role must take next. The
+policy cannot reach provider-executed web search or Eve's catalog tools, so
+those stay available; skill loading reads only the review policy. Eve's own
+`sleep` skips agent approval, so the agent authors an equivalent durable
+`sleep` that the policy can deny. The tool list itself never changes, so the cached prompt prefix and
 the model's preserved reasoning survive the window's close.
 Both orchestration APIs share Eve's at-least-once child-start path. This does
 not promise exactly-once physical execution, a session-wide dispatch budget,
@@ -312,8 +315,8 @@ Reviews run in Vercel Sandboxes that allow only GitHub domains and deny private
 network ranges. GitHub checkout authentication stays in the firewall; no token
 is placed in the sandbox. A deployed runtime starts every review sandbox from
 the template snapshot `eve build` recorded and never rebuilds a missing one, so
-the template is created with no snapshot expiration, while review sessions
-keep Vercel's default of 30 days after a snapshot's last use.
+the template is created with no snapshot expiration, while review sessions are
+created with 30 days after a snapshot's last use, Vercel's documented default.
 
 Eve stops an idle session's sandbox by itself, and ending a session deletes its
 sandbox. A new review dispatch ends the pull request's earlier session first,

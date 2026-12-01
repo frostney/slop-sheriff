@@ -9,9 +9,8 @@ import {
 import { routingEnvelope } from "../../../../src/models/routing";
 import { parseSubagentRoute } from "../../../../src/models/routing";
 import { reviewTaskInstructions } from "../../../../src/review/policy";
-import { recordReviewWindow, reviewWindowState } from "../../../../agent/lib/review-window";
-import { closedReviewWindow, coordinatorChannelKind } from "../../../../src/review/probe-window";
-import { runs } from "eve/events";
+import { recordReviewWindow } from "../../../../agent/lib/review-window";
+import { coordinatorChannelKind } from "../../../../src/review/probe-window";
 import productionAgent from "../../../../agent/agent";
 import { windowProbe } from "./lib/workflow-window";
 
@@ -50,12 +49,24 @@ function respond(request: MockModelRequest): MockModelResponse | string {
   }
 
   if (prompt.includes("KGR-EVAL-WINDOW-ROOT")) {
+    // Calls 0-14: the probe switch and fourteen steps. Call 15, the
+    // coordinator's sixteenth, still runs; from call 16 on the window is closed.
     if (!hasToolResult(request, "fixture_window")) return { toolCalls: [{ name: "fixture_window", input: {} }] };
-    if (request.toolResults.filter((item) => item.name === "fixture_step").length < 15) return { toolCalls: [{ name: "fixture_step", input: { marker: "routing" } }] };
-    const denied = request.toolResults.find((item) => item.name === "workflow");
-    if (!denied) return { toolCalls: [{ name: "workflow", input: { context: "Synthetic review claim" } }] };
-    if (!denied.isError || !JSON.stringify(denied.output).includes("The coordinator review window is complete")) {
-      throw new Error("The closed coordinator window did not deny workflow: " + JSON.stringify(denied));
+    if (request.toolResults.filter((item) => item.name === "fixture_step").length < 14) return { toolCalls: [{ name: "fixture_step", input: { marker: "routing" } }] };
+    const sleeps = request.toolResults.filter((item) => item.name === "sleep");
+    if (sleeps.length === 0) return { toolCalls: [{ name: "sleep", input: { seconds: 0.01 } }] };
+    if (sleeps[0]?.isError) throw new Error("The window closed before the coordinator's sixteenth model call: " + JSON.stringify(sleeps[0]));
+    // After the window closes, delegation, waiting and the workflow are each denied.
+    for (const [name, input, earlier] of [
+      ["workflow", { context: "Synthetic review claim" }, 0],
+      ["sleep", { seconds: 0.01 }, 1],
+      ["agent", { message: "KGR-EVAL-WINDOW-CHILD" }, 0],
+    ] as const) {
+      const denied = request.toolResults.filter((item) => item.name === name)[earlier];
+      if (!denied) return { toolCalls: [{ name, input }] };
+      if (!denied.isError || !JSON.stringify(denied.output).includes("The coordinator review window is complete")) {
+        throw new Error(`The closed coordinator window did not deny ${name}: ${JSON.stringify(denied)}`);
+      }
     }
     return "WINDOW-DENIED";
   }
@@ -179,17 +190,8 @@ export default defineAgent({
   ...(productionAgent.limits ? { limits: productionAgent.limits } : {}),
   model: defineDynamic(async (ctx) => {
     const route = currentReviewRoute(ctx.channel.kind, await ctx.messages());
-    if (windowProbe.get()) {
-      // fixture_window gives this session a GitHub coordinator's full review.
-      reviewWindowState.update(() => closedReviewWindow({
-        channelKind: coordinatorChannelKind,
-        reviewKind: "full",
-        childRole: undefined,
-        stepIndex: ctx.turn ? runs(ctx.view, { turnId: ctx.turn.id }).length : 0,
-      }));
-    } else {
-      recordReviewWindow(ctx, route);
-    }
+    // fixture_window gives this session a GitHub coordinator's full review.
+    recordReviewWindow(ctx, route, windowProbe.get() ? { channelKind: coordinatorChannelKind, reviewKind: "full" } : undefined);
     return { model, modelContextWindowTokens: 1_000_000 };
   }),
 });

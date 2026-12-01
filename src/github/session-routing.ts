@@ -1,4 +1,5 @@
-import type { ChannelFrom, ChannelSendOptions } from "eve/channels";
+import type { ChannelFrom, ChannelSendOptions, ChannelSource } from "eve/channels";
+import { SessionNotActiveError } from "eve/sessions";
 import type { SessionAuthContext } from "eve/context";
 import { reviewContextAttributes } from "./trusted-context";
 
@@ -86,6 +87,36 @@ export function withAcceptedReviewState<TState>(
   } as unknown as ChannelSendOptions<TState>;
 }
 
+/**
+ * Ends the address's session, or does nothing when it has none: a pull
+ * request's first review, or one whose session already ended, has nothing
+ * to end, and Eve reports that as `SessionNotActiveError`.
+ */
+async function endIfActive<TState>(
+  source: ChannelSource<TState>,
+  reason: string,
+): Promise<Awaited<ReturnType<ChannelSource<TState>["end"]>> | null> {
+  try {
+    return await source.end({ reason });
+  } catch (error) {
+    if (error instanceof SessionNotActiveError) return null;
+    throw error;
+  }
+}
+
+/**
+ * The answer to a close or draft dispatch when the pull request has no session
+ * to end: nothing was delivered. Eve's GitHub dispatch does not read it.
+ */
+function nothingDelivered(address: string): Awaited<ReturnType<ChannelSource["end"]>> {
+  return {
+    sessionId: "",
+    deliveryId: `no-active-session:${address}`,
+    async *stream() {},
+    result: () => Promise.reject(new SessionNotActiveError()),
+  };
+}
+
 export function withFreshReviewSessions<TState>(
   from: ChannelFrom<TState>,
 ): ChannelFrom<TState> {
@@ -100,12 +131,12 @@ export function withFreshReviewSessions<TState>(
       respond: (answers, options) => current.respond(answers, options),
       send: async (message, options) => {
         const ending = endsReviewSession(options.auth);
-        if (ending !== null) return current.end({ reason: ending });
+        if (ending !== null) return await endIfActive(current, ending) ?? nothingDelivered(address);
         const freshReview = startsFreshReviewSession(options.auth);
         if (!freshReview) return current.send(message, options);
         // A new review dispatch retires the address's session, so the review
         // starts in a fresh session that carries no earlier review's history.
-        await current.end({ reason: "new review dispatch" });
+        await endIfActive(current, "new review dispatch");
         return from(address).send(message, withAcceptedReviewState(options));
       },
     };

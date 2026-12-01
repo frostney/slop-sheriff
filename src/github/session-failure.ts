@@ -18,7 +18,7 @@ export interface FailedSessionEvent {
 export function failedSessionEvent(
   data: {
     readonly outcome: string;
-    readonly error?: { readonly code: string; readonly message: string; readonly id?: string; readonly name?: string };
+    readonly error?: { readonly code: string; readonly message: string; readonly id?: string };
   },
   sessionId: string,
 ): FailedSessionEvent | null {
@@ -26,10 +26,8 @@ export function failedSessionEvent(
   const error = data.error ?? { code: "SESSION_FAILED", message: "" };
   return {
     code: error.code,
-    details: {
-      ...error.id === undefined ? {} : { errorId: error.id },
-      ...error.name === undefined ? {} : { name: error.name },
-    },
+    // Eve records the error class as its code; the comment names it from there.
+    details: error.id === undefined ? {} : { errorId: error.id },
     message: error.message,
     sessionId,
   };

@@ -1,9 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
+import { Octokit } from "@octokit/rest";
 import { streamText } from "ai";
+import * as chatAdapter from "../src/github/chat-adapter";
+import { reviewContextAttributes } from "../src/github/trusted-context";
 import type { HookContext } from "eve/hooks";
 import { ContextContainer, contextStorage, deserializeContext, serializeContext } from "./fixtures/eve-context";
 import { RecordedSession, type RecordedEvent } from "./fixtures/v27-session";
 import { reviewRouteState } from "../agent/lib/review-route";
+import { turnModelCalls } from "../agent/lib/model-runs";
 import telemetry from "../agent/hooks/telemetry";
 import { reviewGatewayModel } from "../src/models/gateway-routing";
 import recorded from "./fixtures/gateway-routing-2026-11-30.json";
@@ -92,6 +96,38 @@ test("logs each completed model run of a turn once, with its route, usage and th
   }
 });
 
+test("a compaction summary inside a turn is logged as compaction and does not count as a step", async () => {
+  const { logged, restore } = captureLogs();
+  try {
+    const session = new RecordedSession();
+    const ctx = () => session.context({ sessionId: "compacting-lane", channelKind: "subagent", parent: true });
+    await contextStorage.run(new ContextContainer(), async () => {
+      reviewRouteState.update(() => lane);
+      const usage = { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 };
+      await modelRun(telemetry, session, ctx, "turn_0", "run_0", { modelId: "openai/gpt-6.2-sol", usage });
+      // Eve summarizes for compaction in a run its context change owns.
+      const summary = { turnId: "turn_0", runId: "run_1", changeId: "change_0" };
+      await record(telemetry, session, ctx, "context.started", { changeId: "change_0", kind: "compaction", turnId: "turn_0" }, { turnId: "turn_0", changeId: "change_0" });
+      await record(telemetry, session, ctx, "model.requested", { runId: "run_1", owner: { changeId: "change_0" } }, summary);
+      await record(telemetry, session, ctx, "model.started", { runId: "run_1", modelId: "openai/gpt-6.2-sol", attempt: 0 }, summary);
+      await record(telemetry, session, ctx, "model.settled", { runId: "run_1", outcome: "completed", finishReason: "stop" }, summary);
+      await record(telemetry, session, ctx, "usage.recorded", { owner: { runId: "run_1" }, kind: "model", usage }, { turnId: "turn_0" });
+      // The window counts the turn's own calls only.
+      expect(turnModelCalls(session.view, "turn_0").map((run) => run.runId)).toEqual(["run_0"]);
+      await modelRun(telemetry, session, ctx, "turn_0", "run_2", { modelId: "openai/gpt-6.2-sol", usage });
+      await record(telemetry, session, ctx, "turn.settled", { turnId: "turn_0", outcome: "cancelled" }, { turnId: "turn_0" });
+    });
+    const models = logged.filter((record) => record.event === "known-good-review.model.completed");
+    expect(models.map(({ telemetryId, stepIndex, phase }) => ({ telemetryId, stepIndex, phase }))).toEqual([
+      { telemetryId: "run_0", stepIndex: 0, phase: "fresh-axes" },
+      { telemetryId: "run_1", stepIndex: 1, phase: "compaction" },
+      { telemetryId: "run_2", stepIndex: 1, phase: "fresh-axes" },
+    ]);
+  } finally {
+    restore();
+  }
+});
+
 test("a run's route and generation survive worker turnover through the durable context", async () => {
   const { logged, restore } = captureLogs();
   let moduleIndex = 0;
@@ -153,24 +189,71 @@ test("a failed model run is logged with its error code", async () => {
   }
 });
 
-test("a budget prompt is cancelled as it opens and its axis recorded, not shown to anyone", async () => {
+test("an over-budget review cancels the prompt as it opens and publishes the budget check", async () => {
   const session = new RecordedSession();
   const reasons: (string | undefined)[] = [];
-  const ctx = () => session.context({
-    sessionId: "budget-session", channelKind: "subagent", parent: true, cancel: (reason) => { reasons.push(reason); },
-  });
-  await contextStorage.run(new ContextContainer(), async () => {
-    await record(telemetry, session, ctx, "usage.recorded", {
-      owner: { runId: "run_0" }, kind: "model",
-      usage: { inputTokens: 1_000, outputTokens: 600_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
-    }, { turnId: "turn_0" });
-    await record(telemetry, session, ctx, "interaction.opened", {
-      interactionId: "budget-1",
-      subject: { turnId: "turn_0" },
-      request: { kind: "budget", prompt: "Continue?", options: [{ id: "approve", label: "Continue" }, { id: "deny", label: "Stop" }] },
-    }, { turnId: "turn_0" });
-  });
-  expect(reasons).toEqual(["The review execution budget is exhausted."]);
+  const checks: { readonly method: string; readonly body: Record<string, unknown> }[] = [];
+  const octokit = new Octokit({ request: { fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const respond = (body: unknown) => Object.defineProperty(Response.json(body), "url", { value: url.href });
+    if (url.pathname.endsWith("/check-runs") && (init?.method ?? "GET") === "GET") return respond({ total_count: 0, check_runs: [] });
+    if (url.pathname.endsWith("/check-runs")) {
+      checks.push({ method: init?.method ?? "GET", body: JSON.parse(String(init?.body)) });
+      return respond({ id: 1, html_url: "https://github.com/acme/widget/runs/1" });
+    }
+    // The failure envelope needs review state this test does not provide.
+    return respond({ message: "Not Found" });
+  } } });
+  const adapter = spyOn(chatAdapter, "githubAdapter").mockReturnValue(
+    { octokit } as unknown as ReturnType<typeof chatAdapter.githubAdapter>,
+  );
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  const hook = (await import(`../agent/hooks/telemetry.ts?${"budget"}`)).default as Hook;
+  try {
+    const ctx = () => session.context({
+      sessionId: "budget-session", channelKind: "channel:github", cancel: (reason) => { reasons.push(reason); },
+      attributes: {
+        repository: "acme/widget", installation_id: "1", pull_request_number: "7",
+        [reviewContextAttributes.plan]: JSON.stringify({
+          kind: "full", reason: "initial", delaySeconds: 0, activeAxes: ["deduplication"], selectedFindingIds: [], baselineHead: null,
+        }),
+        [reviewContextAttributes.reviewFiles]: "[]",
+        [reviewContextAttributes.baseSha]: "a".repeat(40), [reviewContextAttributes.headSha]: "b".repeat(40),
+        [reviewContextAttributes.repositoryId]: "R_widget", [reviewContextAttributes.repositoryCreatedAt]: "0",
+        [reviewContextAttributes.patchFingerprint]: "c".repeat(64),
+      },
+    });
+    await contextStorage.run(new ContextContainer(), async () => {
+      await record(hook, session, ctx, "turn.started", { turnId: "turn_0", cause: {}, follows: null }, { turnId: "turn_0" });
+      await record(hook, session, ctx, "usage.recorded", {
+        owner: { runId: "run_0" }, kind: "model",
+        usage: { inputTokens: 1_000, outputTokens: 600_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      }, { turnId: "turn_0" });
+      const prompt = {
+        kind: "budget", prompt: "Continue?", options: [{ id: "approve", label: "Continue" }, { id: "deny", label: "Stop" }],
+      };
+      // A prompt a child relayed is left to the child.
+      await record(hook, session, ctx, "interaction.opened", {
+        interactionId: "relayed", subject: { turnId: "turn_0" }, request: prompt,
+        origin: { sessionId: "child", interactionId: "child-budget" },
+      }, { turnId: "turn_0" });
+      expect(reasons).toEqual([]);
+      await record(hook, session, ctx, "interaction.opened", {
+        interactionId: "budget-1", subject: { turnId: "turn_0" }, request: prompt,
+      }, { turnId: "turn_0" });
+      expect(reasons).toEqual(["The review execution budget is exhausted."]);
+      await record(hook, session, ctx, "turn.settled", { turnId: "turn_0", outcome: "cancelled" }, { turnId: "turn_0" });
+    });
+    const aggregate = checks.find((check) => check.body.name === "slop-sheriff");
+    expect(aggregate?.body).toMatchObject({ status: "completed", conclusion: "action_required" });
+    const summary = String((aggregate?.body.output as { summary?: string } | undefined)?.summary);
+    expect(summary).toContain("Budget axis: **output**");
+    expect(summary).toContain("Measured usage: **600,000 tokens**");
+    expect(summary).toContain("Configured cap: **512,000 tokens**");
+  } finally {
+    adapter.mockRestore();
+    errors.mockRestore();
+  }
 });
 
 test("names a resolved fallback's served model in both the routing and the completed record under one generation id", async () => {

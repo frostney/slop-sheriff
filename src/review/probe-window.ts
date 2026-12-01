@@ -48,13 +48,15 @@ export function closedReviewWindow(input: {
  * Tools that inspect or change the review workspace, or reach new material.
  * Once a window closes, calls to them are denied; the tool list itself never
  * changes, so the cached prompt prefix and the model's reasoning survive.
+ *
+ * Eve's approval policy cannot reach every tool: `web_search` runs at the
+ * provider, and the catalog tools (`eve__skill`, `eve__search`, `eve__tool`)
+ * are not gated. They stay usable after a window closes; skill loading reads
+ * only the review policy, not repository material.
  */
 const inspectionTools: ReadonlySet<string> = new Set([
   "bash",
   "edit_file",
-  "eve__search",
-  "eve__skill",
-  "eve__tool",
   "glob",
   "grep",
   "read_file",
@@ -62,8 +64,15 @@ const inspectionTools: ReadonlySet<string> = new Set([
   "retrieve_review_memory",
   "verify_review_head",
   "web_fetch",
-  "web_search",
   "write_file",
+]);
+
+/** Tools no approval policy reaches, as Eve documents them. */
+export const ungatedTools: ReadonlySet<string> = new Set([
+  "eve__search",
+  "eve__skill",
+  "eve__tool",
+  "web_search",
 ]);
 
 const closedWindows = {

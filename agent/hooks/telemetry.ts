@@ -1,5 +1,6 @@
 import { defineState } from "eve/context";
 import { call, interaction, runs, usage } from "eve/events";
+import { forgetSummaryRuns, isSummaryRun, recordModelRequest } from "../lib/model-runs";
 import { recordTurnUsage, summarizeTurnUsage, type TurnUsageState } from "../../src/telemetry/turn-usage";
 import { getReviewEvidenceSandbox } from "../lib/evidence-sandbox";
 import { defineHook, type HookContext } from "eve/hooks";
@@ -24,10 +25,7 @@ import {
   type ReconciledGatewayTelemetry,
 } from "../../src/telemetry/gateway-reconciliation";
 import { ownsReviewLifecycle } from "../../src/review/execution-session";
-import {
-  reviewSessionNewInputTokens,
-  reviewSessionOutputTokens,
-} from "../../src/review/execution-budget";
+import { exhaustedBudget, reviewSessionNewInputTokens } from "../../src/review/execution-budget";
 import { readLaneCheckpoint } from "../../src/review/lane-checkpoint";
 import {
   advanceReviewRecovery,
@@ -70,7 +68,7 @@ const turnUsage = defineState<TurnUsageState | null>(
   "known-good-review.turn-usage.v1", () => null,
 );
 // Set when this hook cancelled the turn because the session ran out of budget.
-const budgetExhausted = defineState<{ readonly axis: "input" | "output"; readonly usedTokens: number } | null>(
+const budgetExhausted = defineState<ReturnType<typeof exhaustedBudget>>(
   "known-good-review.budget-exhausted.v1", () => null,
 );
 
@@ -129,7 +127,7 @@ function logCompletedModel(
       requestedModel: observation.requestedModel,
       actualModel,
       fallbackUsed: actualModel === null ? null : actualModel !== observation.requestedModel,
-      provider: generation?.provider ?? observation.provider ?? null,
+      provider: generation?.provider ?? null,
       generationId: observation.generationId || null,
       inputTokens: generation?.inputTokens ?? observation.inputTokens,
       outputTokens: generation?.outputTokens ?? observation.outputTokens,
@@ -203,8 +201,12 @@ function recordModelObservation(observation: PendingGatewayTelemetry): void {
 function recordTurnRuns(ctx: HookContext, turnId: string): void {
   const routes = runRoutes.get();
   const generations = runGenerations.get();
-  runs(ctx.view, { turnId }).forEach((run, stepIndex) => {
-    if (run.status !== "settled" || run.outcome !== "completed") return;
+  let modelCalls = 0;
+  for (const run of runs(ctx.view, { turnId })) {
+    // A compaction summary is logged under the turn but is not one of its steps.
+    const summary = isSummaryRun(run.runId);
+    const stepIndex = summary ? modelCalls : modelCalls++;
+    if (run.status !== "settled" || run.outcome !== "completed") continue;
     const step = routes[run.runId];
     const route = step?.route ?? executionRoute(ctx.channel.kind);
     recordModelObservation({
@@ -214,7 +216,7 @@ function recordTurnRuns(ctx: HookContext, turnId: string): void {
       stepIndex,
       generationId: generations[run.runId] ?? "",
       reviewKind: reviewKind(ctx.session.auth.current?.attributes ?? {}),
-      phase: reviewPhase(route),
+      phase: summary ? "compaction" : reviewPhase(route),
       reviewAxis: reviewAxis(route),
       attempt: route.attempt,
       memoryPolicyHash: memoryPolicyHash(),
@@ -225,7 +227,7 @@ function recordTurnRuns(ctx: HookContext, turnId: string): void {
       cacheWriteTokens: run.usage?.cacheWriteTokens ?? null,
       costUsd: run.usage?.costUsd ?? null,
     });
-  });
+  }
 }
 
 function symbolicErrorClass(value: string): string {
@@ -376,6 +378,7 @@ function finishTurnTracking(ctx: HookContext, turnId: string, preservePublicatio
     Object.fromEntries(Object.entries(current).filter(([runId]) => !turnRuns.has(runId)));
   runRoutes.update(forget);
   runGenerations.update(forget);
+  forgetSummaryRuns(turnRuns);
   const published = publishedTurnId.get() === turnId;
   if (published && !preservePublication) publishedTurnId.update(() => null);
   return published;
@@ -432,7 +435,7 @@ async function failTurn(
         budgetAxis: budget.axis,
         reviewAxis: reviewAxis(route),
         usedTokens: budget.usedTokens,
-        limit: budget.axis === "output" ? reviewSessionOutputTokens : reviewSessionNewInputTokens,
+        limit: budget.limit,
         octokit: adapter.octokit,
       });
     } else {
@@ -526,6 +529,9 @@ export default defineHook({
         }
       }
     },
+    "model.requested"(event) {
+      recordModelRequest(event.data);
+    },
     "model.started"(event, ctx) {
       // A retried attempt keeps its run; the first attempt's route stands.
       if (runRoutes.get()[event.data.runId]) return;
@@ -566,16 +572,17 @@ export default defineHook({
     },
     "interaction.opened"(event, ctx) {
       // A review never asks a person to continue past its budget: it stops
-      // and fails closed, as it did before Eve offered the prompt.
+      // and fails closed, as it did before Eve offered the prompt. A prompt a
+      // child relayed is the child's own, which this hook cancels there.
+      if (event.data.origin !== undefined) return;
       const opened = interaction(ctx.view, event.data.interactionId);
       if (opened?.request.kind !== "budget") return;
       // Reviews never accept a continuation, so the window is the whole session.
       const { total } = usage(ctx.view);
-      const output = total.outputTokens >= reviewSessionOutputTokens;
-      budgetExhausted.update(() => ({
-        axis: output ? "output" : "input",
-        usedTokens: output ? total.outputTokens : total.inputTokens - total.cacheReadTokens,
-      }));
+      const exhausted = exhaustedBudget(total);
+      budgetExhausted.update(() => exhausted ?? {
+        axis: "input", usedTokens: total.inputTokens - total.cacheReadTokens, limit: reviewSessionNewInputTokens,
+      });
       ctx.cancel("The review execution budget is exhausted.");
     },
     async "turn.settled"(event, ctx) {

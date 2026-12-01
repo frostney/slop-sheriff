@@ -16,9 +16,9 @@ The local build skips sandbox prewarming. Production must run `bunx eve build`
 without `--skip-sandbox-prewarm`, with permission to create sandbox templates.
 
 A deployed runtime opens every review sandbox from that prewarmed template and
-cannot rebuild it. `agent/sandbox.ts` therefore keeps the template's Vercel
-record persistent and its snapshot from expiring; review sessions keep the
-provider's default expiration. Templates from earlier template keys are not
+cannot rebuild it. `agent/sandbox.ts` therefore creates the template so its
+snapshot never expires; review sessions are created with 30 days, Vercel's
+documented default. Templates from earlier template keys are not
 removed automatically. A review that fails with
 `SandboxTemplateNotProvisionedError` needs a production redeploy; if the
 redeploy's build log reports the template as reused and reviews still fail,

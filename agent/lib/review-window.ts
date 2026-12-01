@@ -1,5 +1,5 @@
 import { defineState } from "eve/context";
-import { runs } from "eve/events";
+import { turnModelCalls } from "./model-runs";
 import type { DynamicModelContext } from "eve";
 import type { ApprovalContext } from "eve/tools/approval";
 import { reviewContextAttributes } from "../../src/github/trusted-context";
@@ -29,13 +29,21 @@ function reviewKind(raw: string | readonly string[] | undefined): string | undef
   }
 }
 
-/** Records whether a review window is closed for the coming model call. */
-export function recordReviewWindow(ctx: DynamicModelContext, route: ReviewRoute): void {
-  const stepIndex = ctx.turn ? runs(ctx.view, { turnId: ctx.turn.id }).length : 0;
+/**
+ * Records whether a review window is closed for the coming model call. A test
+ * agent can stand in for a GitHub coordinator's review with `as`.
+ */
+export function recordReviewWindow(
+  ctx: DynamicModelContext,
+  route: ReviewRoute,
+  as?: { readonly channelKind: string; readonly reviewKind: string },
+): void {
+  const stepIndex = ctx.turn ? turnModelCalls(ctx.view, ctx.turn.id).length : 0;
+  const channelKind = as?.channelKind ?? ctx.channel.kind;
   const window = closedReviewWindow({
-    channelKind: ctx.channel.kind,
-    reviewKind: reviewKind(ctx.session.auth.current?.attributes[reviewContextAttributes.plan]),
-    childRole: ctx.channel.kind === "subagent" ? route.role : undefined,
+    channelKind,
+    reviewKind: as?.reviewKind ?? reviewKind(ctx.session.auth.current?.attributes[reviewContextAttributes.plan]),
+    childRole: channelKind === "subagent" ? route.role : undefined,
     stepIndex,
   });
   reviewWindowState.update(() => window);

@@ -29,7 +29,11 @@ different Eve versions fails to build. Other dependencies are unchanged.
   tools it could not swap. Eve 1.x no longer lets a dynamic map override a
   static or built-in tool, and its hooks run after an event is saved. The
   tool list now never changes, which keeps the cached prompt prefix that #53
-  protected.
+  protected. A compaction summary inside a turn does not count as one of its
+  calls. Eve's own `sleep` skips agent approval, so the agent authors an
+  equivalent durable `sleep` the policy can deny. Provider-executed web
+  search and Eve's catalog tools (`eve__skill`, `eve__search`, `eve__tool`)
+  are beyond any approval policy and stay available.
 - **Telemetry.** The telemetry hook reads Eve's v27 events (`model.started`,
   `model.settled`, `turn.settled`, `session.ended`, `call.settled`) and each
   model run's usage from the session view. The custom instrumentation provider
@@ -41,9 +45,11 @@ different Eve versions fails to build. Other dependencies are unchanged.
   handler and its recorded replay unchanged.
 - **Budget.** Eve 1.x asks a person to continue past `limits.sessionUsage`. A
   review cancels that prompt as it opens and publishes the budget check, so an
-  over-budget review still fails closed, as it did in task mode.
+  over-budget review still fails closed, as it did in task mode. The GitHub
+  channel posts no prompt, and a prompt a child relays to the coordinator is
+  left to the child.
 - **Sessions.** Task mode is gone. A new review dispatch ends the pull
-  request's earlier session before it starts a fresh one. Closing or merging a
+  request's earlier session, when it has one, before it starts a fresh one. Closing or merging a
   pull request, or turning it into a draft, ends its session with no model
   turn, which also deletes its sandbox. The `cleanup_review` tool and its
   policy text are removed.
@@ -60,15 +66,15 @@ different Eve versions fails to build. Other dependencies are unchanged.
 
 ## Validation
 
-- `bun run check` passes: TypeScript, 342 tests, the runtime smoke eval (92
+- `bun run check` passes: TypeScript, the unit tests, the runtime smoke eval (95
   gates), `eve info` with no diagnostics, and the production build.
 - The runtime smoke eval runs the production instructions, telemetry, workflow
   protocol and window policy on Eve 1.6 with a mock model. It covers routes,
   the session budget with recorded descendant usage, role routing, task
   delegation, waiting workflow children, the authored review with lanes, a
   scout and a fresh continuation, same-root replay, the nested and concurrent
-  workflow guards, and the coordinator window denying the workflow at its
-  seventeenth model call.
+  workflow guards, and the coordinator window: its sixteenth model call still
+  runs, and from the seventeenth `workflow`, `sleep` and `agent` are denied.
 - Every tool's provider-visible JSON Schema is byte-identical to `main`.
   `bun run replay:pr61` preserves all four recorded finding transitions.
 - Unit tests drive the installed Eve boundary where it matters: the Vercel

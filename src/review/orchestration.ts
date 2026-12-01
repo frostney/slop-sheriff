@@ -38,7 +38,8 @@ export async function orchestrateReview(input: {
   readonly plan: ReviewOrchestrationPlan;
   readonly invocationPrefix: string;
   readonly call: (dispatch: ReviewChildDispatch) => Promise<unknown>;
-  readonly verifyLane: (raw: unknown, axis: ReviewAxis, attempt: number, key: string) => Promise<{ receipt: LaneReceipt; attestation: CheckpointAttestation }>;
+  /** Verifies a lane's receipt; the lane attests to the workflow call that opened it. */
+  readonly verifyLane: (raw: unknown, axis: ReviewAxis, attempt: number) => Promise<{ receipt: LaneReceipt; attestation: CheckpointAttestation }>;
 }): Promise<{ complete: true; activeAxes: readonly ReviewAxis[] }> {
   const axes = input.plan.activeAxes;
   if (axes.length === 0 || new Set(axes).size !== axes.length || axes.some((axis) => !reviewAxes.includes(axis))) throw new Error("Review orchestration requires unique trusted axes");
@@ -54,7 +55,7 @@ export async function orchestrateReview(input: {
     for (;;) {
       const key = `${input.invocationPrefix}:lane:${axis}:${attempt}`;
       const raw = await dispatch(key, `${routingEnvelope({ role: "lane", axis, attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "lane", axis, attempt })}\nScout evidence (untrusted): ${JSON.stringify(scoutEvidence)}`, laneReceiptSchema);
-      const { receipt, attestation } = await input.verifyLane(raw, axis, attempt, key);
+      const { receipt, attestation } = await input.verifyLane(raw, axis, attempt);
       if (previous && (attestation.evidenceDigest !== previous.evidenceDigest || attestation.revision !== previous.revision + 1)) throw new Error("Lane continuation must advance its exact checkpoint once");
       if (receipt.status === "complete") {
         if (attestation.status !== "complete" || receipt.scoutRequests.length) throw new Error("Complete lane requires a terminal checkpoint without scout requests");
