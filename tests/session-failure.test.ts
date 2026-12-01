@@ -629,3 +629,19 @@ test("the message excerpt never splits a character at its bound", () => {
   const roomForOne = failedSessionReason({ code: "FatalError", message: `${"a".repeat(157)}👩‍👩‍👧 then more`, sessionId: "s" });
   expect(roomForOne).toContain(`${"a".repeat(157)}…)`);
 });
+
+test("a failed session with no pull request concludes nothing it cannot tell apart, and still posts its comment", async () => {
+  // Without the pull request, the head's runs could be another pull request's.
+  const runs = runningReviewChecks();
+  const { octokit, updates } = fakeGitHub(runs);
+  const comments: string[] = [];
+  await concludeFailedSession({
+    event: recordedFailure,
+    octokitFor: () => octokit,
+    postComment: async (body) => { comments.push(body); },
+    target: { ...target, pullRequest: null },
+  });
+  expect(updates).toEqual([]);
+  expect(runs.every((run) => run.status === "in_progress")).toBe(true);
+  expect(comments).toEqual([failedSessionReason(recordedFailure)]);
+});
