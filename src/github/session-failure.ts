@@ -1,6 +1,6 @@
 import type { Octokit } from "@octokit/rest";
 import { boundedText } from "./deterministic-presentation";
-import { concludeRunningChecks } from "./publication";
+import { concludeRunningChecks, markInitialReviewFailed, type UnconcludedCheck } from "./publication";
 
 /** The `session.failed` event data Eve passes to a channel. */
 export interface FailedSessionEvent {
@@ -15,6 +15,8 @@ export interface FailedSessionTarget {
   readonly headSha: string | null;
   readonly installationId: number | null;
   readonly owner: string;
+  /** The pull request the session reviews, when its state names one. */
+  readonly pullRequest: number | null;
   readonly repo: string;
   /** The review attempt the session runs (see withAcceptedReviewState). */
   readonly reviewAttempt: string | null;
@@ -27,20 +29,32 @@ function detailString(details: unknown, key: "errorId" | "name"): string | undef
 }
 
 /**
+ * What the failure comment says to do next: rerun the review, or nothing,
+ * because another attempt is already running or a verdict was published.
+ */
+export type FailedSessionNextStep = "rerun" | "other-attempt-running" | "verdict-published";
+
+const nextStepText: Readonly<Record<FailedSessionNextStep, string>> = {
+  "rerun": "A collaborator with write access can comment `@slop-sheriff full review` to run the review again.",
+  "other-attempt-running": "Another review attempt is already running on this commit, so no rerun is needed.",
+  "verdict-published": "A review verdict is already published on this commit, so no rerun is needed.",
+};
+
+/**
  * The reason recorded on the concluded checks and the failure comment. It
  * shows no more of the error than Eve's own failure comment did: the error
  * class, at most 160 characters of its message, and its error id. Every field
  * is bounded, so the reason always fits a check summary and a comment.
  */
-export function failedSessionReason(event: FailedSessionEvent): string {
+export function failedSessionReason(event: FailedSessionEvent, next: FailedSessionNextStep = "rerun"): string {
   const name = boundedText(detailString(event.details, "name") ?? event.code, 64);
   const message = boundedText(event.message, 160);
   const id = detailString(event.details, "errorId");
   return [
-    `The review session stopped before it could publish a verdict (${name}${message ? `: ${message}` : ""}).`,
+    `A review attempt stopped before it could publish a verdict (${name}${message ? `: ${message}` : ""}).`,
     ...id ? [`Error id: ${boundedText(id, 80)}`] : [],
     "",
-    "A collaborator with write access can comment `@slop-sheriff full review` to run the review again.",
+    nextStepText[next],
   ].join("\n");
 }
 
@@ -49,7 +63,8 @@ export function failedSessionReason(event: FailedSessionEvent): string {
  * exhausts its retries, so the telemetry hook that concludes checks on
  * `turn.failed` never runs. This channel handler closes the gap: it tries to
  * conclude every review check the session's attempt still owns on its head,
- * logs any update GitHub rejects, and then posts the failure comment either way.
+ * records a failed initial review as the turn-failure path does, logs any
+ * update GitHub rejects, and then posts the failure comment either way.
  */
 export async function concludeFailedSession(input: {
   readonly event: FailedSessionEvent;
@@ -58,7 +73,10 @@ export async function concludeFailedSession(input: {
   readonly target: FailedSessionTarget;
 }): Promise<void> {
   const reason = failedSessionReason(input.event);
+  let next: FailedSessionNextStep = "rerun";
   let concluded = 0;
+  let failed: readonly UnconcludedCheck[] = [];
+  let initialReviewFailed = false;
   try {
     if (input.target.installationId === null) {
       throw new Error("The failed session has no GitHub installation");
@@ -69,12 +87,23 @@ export async function concludeFailedSession(input: {
     // used in its place, and runs another attempt took over are left alone.
     const headSha = input.target.headSha;
     if (headSha === null) throw new Error("The failed session has no accepted head");
-    concluded = await concludeRunningChecks({
+    const octokit = input.octokitFor(input.target.installationId);
+    const result = await concludeRunningChecks({
       attempt: input.target.reviewAttempt,
       context: { headSha, owner: input.target.owner, repo: input.target.repo },
       message: reason,
-      octokit: input.octokitFor(input.target.installationId),
+      octokit,
     });
+    ({ concluded, failed } = result);
+    if (result.holder === "other-attempt") next = "other-attempt-running";
+    if (result.holder === "published") next = "verdict-published";
+    // Only the attempt that owned the checks may record its initial review as
+    // failed; a replacement attempt keeps the review state it wrote.
+    if (result.holder === "this-attempt" && input.target.pullRequest !== null) {
+      initialReviewFailed = await markInitialReviewFailed(octokit, {
+        headSha, owner: input.target.owner, pullRequest: input.target.pullRequest, repo: input.target.repo,
+      });
+    }
   } catch (error) {
     console.error(JSON.stringify({
       event: "known-good-review.session_failure.checks_failed",
@@ -87,6 +116,8 @@ export async function concludeFailedSession(input: {
     sessionId: input.event.sessionId,
     code: input.event.code,
     concludedChecks: concluded,
+    unconcludedChecks: failed,
+    initialReviewFailed,
   }));
-  await input.postComment(reason);
+  await input.postComment(next === "rerun" ? reason : failedSessionReason(input.event, next));
 }

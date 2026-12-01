@@ -734,7 +734,11 @@ const channel = githubChannel({
         event,
         octokitFor: (installationId) => githubAdapter(installationId).octokit,
         postComment: (body) => channel.thread.post(body),
-        target: { ...channel.state, reviewAttempt: reviewAttemptFromState(channel.state) },
+        target: {
+          ...channel.state,
+          pullRequest: channel.state.pullRequestNumber ?? channel.state.issueNumber,
+          reviewAttempt: reviewAttemptFromState(channel.state),
+        },
       }),
   },
 });

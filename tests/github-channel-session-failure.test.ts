@@ -98,7 +98,7 @@ function inboundContext(deliveryId: string): GitHubInboundContext {
   } as unknown as GitHubInboundContext;
 }
 
-test("the production channel concludes the failed attempt's checks from its persisted state", async () => {
+test("the registered channel handler concludes the failed attempt's checks from the state the dispatch wrapper builds", async () => {
   // The dispatch records the same attempt on the check marker and, through the
   // session routing, on the new session's channel state.
   const auth = defaultGitHubAuth(inboundContext("delivery-7"));

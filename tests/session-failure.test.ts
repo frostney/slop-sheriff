@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Octokit } from "@octokit/rest";
 import {
   axisCheckName,
@@ -7,6 +7,10 @@ import {
   reviewAttemptOf,
 } from "../src/github/publication";
 import type { TrustedGitHubContext } from "../src/github/trusted-context";
+import { reviewBotLogin } from "../src/github/comment-identity";
+import { planDispatch } from "../src/github/inbound";
+import { requestsManualFullReview } from "../src/github/manual-full";
+import { decodeReviewState, encodeReviewState, type ReviewState } from "../src/github/review-state";
 import { reviewAxes } from "../src/review/axes";
 import {
   concludeFailedSession,
@@ -36,16 +40,42 @@ interface CheckRun {
   output?: { readonly title?: string; readonly summary?: string; readonly text?: string } | undefined;
 }
 
+const botUser = { id: 123, login: reviewBotLogin, type: "Bot" };
+
 function fakeGitHub(
   runs: CheckRun[],
-  options: { readonly rejectUpdate?: number; rejections?: number } = {},
+  options: {
+    readonly rejectUpdate?: number;
+    rejections?: number;
+    /** The pull request's current head; the review state comments live on PR 7. */
+    readonly pullHead?: string;
+    readonly stateComments?: { id: number; body: string }[];
+  } = {},
 ) {
   const updates: { id: number; body: Record<string, unknown> }[] = [];
+  const comments = options.stateComments ?? [];
   const octokit = new Octokit({
     request: {
       fetch: async (resource: Request | string | URL, init?: RequestInit) => {
         const url = new URL(String(resource));
         const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === "/repos/acme/widget/pulls/7") {
+          return Response.json({ number: 7, head: { sha: options.pullHead ?? "head" }, base: { sha: "base" } });
+        }
+        if (url.pathname === "/repos/acme/widget/issues/7/comments") {
+          if (method === "GET") return Response.json(comments.map((comment) => ({ ...comment, user: botUser })));
+          const body = String((JSON.parse(String(init?.body)) as { body: string }).body);
+          const created = { id: 1000 + comments.length, body };
+          comments.push(created);
+          return Response.json({ ...created, user: botUser });
+        }
+        const edited = url.pathname.match(/^\/repos\/acme\/widget\/issues\/comments\/(\d+)$/);
+        if (method === "PATCH" && edited) {
+          const comment = comments.find((candidate) => candidate.id === Number(edited[1]));
+          if (!comment) return Response.json({ message: "Not Found" }, { status: 404 });
+          comment.body = String((JSON.parse(String(init?.body)) as { body: string }).body);
+          return Response.json({ ...comment, user: botUser });
+        }
         const listed = url.pathname.match(/^\/repos\/acme\/widget\/commits\/([^/]+)\/check-runs$/);
         if (method === "GET" && listed) {
           const name = url.searchParams.get("check_name");
@@ -81,9 +111,20 @@ const target = {
   headSha: "head",
   installationId: 1,
   owner: "acme",
+  pullRequest: null as number | null,
   repo: "widget",
   reviewAttempt: "delivery-1",
 };
+
+function stateComment(state: Partial<ReviewState>): { id: number; body: string } {
+  return {
+    id: 500,
+    body: encodeReviewState({
+      schemaVersion: 2, app: "known-good-review", pullRequest: 7, initialFullStatus: "running",
+      baseline: null, updatedAt: "2026-11-25T10:00:00.000Z", ...state,
+    } as ReviewState),
+  };
+}
 
 const attemptText = (attempt: string) => `<!-- slop-sheriff:review-attempt:${attempt} -->`;
 
@@ -156,21 +197,33 @@ test("a failed review concludes its own head's checks, not a newer review's on t
   expect(newer.every((run) => run.status === "in_progress")).toBe(true);
 });
 
-test("one rejected check update does not leave the other checks running", async () => {
+test("one rejected check update does not leave the other checks running, and the log names it", async () => {
   const runs = runningReviewChecks();
   const { octokit } = fakeGitHub(runs, { rejectUpdate: 11 });
   const comments: string[] = [];
+  const logged: unknown[] = [];
+  const info = spyOn(console, "info").mockImplementation((line: unknown) => { logged.push(JSON.parse(String(line))); });
 
-  await concludeFailedSession({
-    event: recordedFailure,
-    octokitFor: () => octokit,
-    postComment: async (body) => { comments.push(body); },
-    target,
-  });
+  try {
+    await concludeFailedSession({
+      event: recordedFailure,
+      octokitFor: () => octokit,
+      postComment: async (body) => { comments.push(body); },
+      target,
+    });
+  } finally {
+    info.mockRestore();
+  }
 
   expect(runs.filter((run) => run.status !== "completed").map((run) => run.id)).toEqual([11]);
   expect(runs[0]).toMatchObject({ status: "completed", conclusion: "action_required" });
   expect(comments).toHaveLength(1);
+  // The log counts the checks that did conclude and names the one that did not.
+  expect(logged).toContainEqual(expect.objectContaining({
+    event: "known-good-review.session_failure.concluded",
+    concludedChecks: runs.length - 1,
+    unconcludedChecks: [{ check: runs.find((run) => run.id === 11)?.name, error: "HttpError", status: 422 }],
+  }));
 });
 
 test("a replacement review on the same head keeps the runs it took over from the failed attempt", async () => {
@@ -199,13 +252,17 @@ test("a replacement review on the same head keeps the runs it took over from the
   });
   expect(reviewAttemptOf(runs[0]?.output?.text)).toBe("delivery-2");
 
+  const lateComments: string[] = [];
   await concludeFailedSession({
     event: recordedFailure,
     octokitFor: () => octokit,
-    postComment: async () => {},
+    postComment: async (body) => { lateComments.push(body); },
     target: { ...target, reviewAttempt: "delivery-1" },
   });
   expect(runs.every((run) => run.status === "in_progress")).toBe(true);
+  // The late comment does not ask for a rerun while the replacement runs.
+  expect(lateComments).toEqual([failedSessionReason(recordedFailure, "other-attempt-running")]);
+  expect(requestsManualFullReview(lateComments[0] ?? "")).toBe(false);
 
   await concludeFailedSession({
     event: recordedFailure,
@@ -290,15 +347,71 @@ test("a published review is left as it is", async () => {
     { id: 2, name: axisCheckName("deduplication"), status: "completed", conclusion: "success" },
   ];
   const { octokit, updates } = fakeGitHub(runs);
+  const comments: string[] = [];
+
+  await concludeFailedSession({
+    event: recordedFailure,
+    octokitFor: () => octokit,
+    postComment: async (body) => { comments.push(body); },
+    target,
+  });
+
+  expect(updates).toEqual([]);
+  expect(comments).toEqual([failedSessionReason(recordedFailure, "verdict-published")]);
+});
+
+test("a failed initial review is recorded as failed, so a later push waits for a manual rerun", async () => {
+  const runs = runningReviewChecks();
+  const stateComments = [stateComment({ initialFullStatus: "running" })];
+  const { octokit } = fakeGitHub(runs, { stateComments });
+  const push = (state: ReviewState | null) => planDispatch({
+    action: "synchronize", draft: false, head: "next",
+    state: state === null ? { kind: "absent" } : { kind: "valid", state },
+  });
+  // Before: the review still reads as running, so a push would start another automatic full review.
+  expect(push(decodeReviewState(stateComments[0]!.body))).toMatchObject({ plan: { kind: "full", reason: "initial" } });
 
   await concludeFailedSession({
     event: recordedFailure,
     octokitFor: () => octokit,
     postComment: async () => {},
-    target,
+    target: { ...target, pullRequest: 7 },
   });
 
-  expect(updates).toEqual([]);
+  const recorded = decodeReviewState(stateComments[0]!.body);
+  expect(recorded).toMatchObject({ initialFullStatus: "failed", baseline: null });
+  expect(push(recorded)).toMatchObject({ plan: { kind: "fail-closed", reason: "lost-baseline" } });
+});
+
+test("the review state is left alone when another attempt holds the checks, the head moved or a baseline exists", async () => {
+  const baseline = {
+    head: "older", patchFingerprint: "a".repeat(64), files: {},
+    findingsArtifactUrl: "https://github.com/acme/widget/runs/1",
+    report: {
+      schemaVersion: 2, kind: "code-review", generatedAt: "2026-11-25T10:00:00.000Z", verdict: "APPROVE",
+      scope: { claim: "Fixture", base: "base", head: "older", dirtyState: "clean" },
+      coverage: { activeAxes: ["deduplication"], skippedAxes: [], staticOnly: [], unreached: [] },
+      churn: { window: "90 days", symbolCoverage: [], fileFallbacks: [] },
+      probes: [], findings: [], verifiedClaims: [], limitations: [],
+    },
+  };
+  for (const [name, runs, options, state] of [
+    ["another attempt", runningReviewChecks("head", 1, "delivery-2"), {}, { initialFullStatus: "running" }],
+    ["moved head", runningReviewChecks(), { pullHead: "newer" }, { initialFullStatus: "running" }],
+    ["baseline", runningReviewChecks(), {}, { initialFullStatus: "completed", baseline }],
+    ["debouncing with a moved head", runningReviewChecks(), { pullHead: "newer" }, { initialFullStatus: "debouncing" }],
+  ] as const) {
+    const stateComments = [stateComment(state as Partial<ReviewState>)];
+    const before = stateComments[0]!.body;
+    const { octokit } = fakeGitHub(runs, { ...options, stateComments });
+    await concludeFailedSession({
+      event: recordedFailure,
+      octokitFor: () => octokit,
+      postComment: async () => {},
+      target: { ...target, pullRequest: 7 },
+    });
+    expect([name, stateComments[0]!.body]).toEqual([name, before]);
+  }
 });
 
 test("the failure comment is still posted when the checks cannot be reached", async () => {
@@ -316,9 +429,14 @@ test("the failure comment is still posted when the checks cannot be reached", as
     target: { ...target, headSha: null },
   });
   expect(comments).toHaveLength(2);
+  // With no checks to read, each comment still names the error and a rerun command the parser accepts.
+  for (const comment of comments) {
+    expect(comment).toContain("Error id: a24f285c-d3d0-40e6-8c10-f9ea00484130");
+    expect(requestsManualFullReview(comment)).toBe(true);
+  }
 });
 
-test("the recorded reason shows no more of the error than Eve's own comment did", () => {
+test("the recorded reason bounds the message as Eve's own comment did", () => {
   const reason = failedSessionReason(recordedFailure);
   const shown = reason.match(/\(FatalError: (.*)\)\./)?.[1] ?? "";
   expect(shown.length).toBeLessThanOrEqual(160);
@@ -335,6 +453,14 @@ test("every field of the reason is bounded, so the comment and summaries always 
   ]) {
     expect(failedSessionReason(event).length).toBeLessThan(600);
   }
+  // Each field keeps to its own limit: class 64, message 160, error id 80 characters.
+  const reason = failedSessionReason({
+    code: "C", details: { errorId: "i".repeat(500), name: "n".repeat(500) }, message: "m".repeat(500), sessionId: "s",
+  });
+  const fields = reason.match(/\((n+…?): (m+…?)\)\.\nError id: (i+…?)\n/);
+  expect(fields).not.toBeNull();
+  const [, name = "", message = "", id = ""] = fields ?? [];
+  expect([name.length, message.length, id.length]).toEqual([64, 160, 80]);
 });
 
 test("the message excerpt never splits a character at its bound", () => {

@@ -921,11 +921,38 @@ async function withOneRetry<T>(write: () => Promise<T>): Promise<T> {
   }
 }
 
+/** A check this process could not conclude, with a safe description of why. */
+export interface UnconcludedCheck {
+  readonly check: string;
+  readonly error: string;
+  readonly status: number | null;
+}
+
+function unconcludedCheck(check: string, error: unknown): UnconcludedCheck {
+  const status = typeof error === "object" && error !== null && "status" in error &&
+    typeof (error as { status: unknown }).status === "number"
+    ? (error as { status: number }).status
+    : null;
+  return { check, error: error instanceof Error ? error.name : "unknown", status };
+}
+
 async function failRunningAxisChecks(
   octokit: OctokitClient,
   context: CheckTarget,
   message: string,
 ): Promise<number> {
+  const result = await concludeRunningAxisChecks(octokit, context, message);
+  if (result.failed.length > 0) {
+    throw new AggregateError(result.failed, "Some review axis checks could not be concluded");
+  }
+  return result.concluded;
+}
+
+async function concludeRunningAxisChecks(
+  octokit: OctokitClient,
+  context: CheckTarget,
+  message: string,
+): Promise<{ readonly concluded: number; readonly failed: readonly UnconcludedCheck[] }> {
   // Attempt every axis even when one update fails, then report the failures.
   const settled = await Promise.allSettled(
     reviewAxes.map(async (axis) => {
@@ -947,12 +974,11 @@ async function failRunningAxisChecks(
       return true;
     }),
   );
-  const failures = settled.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : []);
-  if (failures.length > 0) {
-    throw new AggregateError(failures, "Some review axis checks could not be concluded");
-  }
-  return settled.filter((result) => result.status === "fulfilled" && result.value).length;
+  return {
+    concluded: settled.filter((result) => result.status === "fulfilled" && result.value).length,
+    failed: settled.flatMap((result, index) =>
+      result.status === "rejected" ? [unconcludedCheck(axisCheckName(reviewAxes[index]!), result.reason)] : []),
+  };
 }
 
 async function retireTimelineFindingComments(
@@ -987,7 +1013,7 @@ async function retireTimelineFindingComments(
 
 export async function writeReviewState(
   octokit: OctokitClient,
-  context: TrustedGitHubContext,
+  context: Pick<TrustedGitHubContext, "owner" | "repo" | "pullRequest">,
   state: ReviewState,
 ): Promise<void> {
   if (state.pullRequest !== context.pullRequest) throw new Error("Review state belongs to another pull request");
@@ -1062,6 +1088,35 @@ export async function markInitialReviewRunning(
     initialFullStatus: "running",
     updatedAt: new Date().toISOString(),
   });
+}
+
+/**
+ * Records that the initial full review stopped for good, as the turn-failure
+ * path does through writeReviewFailureState, so a later push plans a lost
+ * baseline and waits for an authorized manual rerun instead of starting
+ * another automatic full review. Only an initial review still debouncing or
+ * running while the pull request is on `headSha` is changed: a completed
+ * baseline, a pending publication or a moved head is left alone.
+ */
+export async function markInitialReviewFailed(
+  octokit: OctokitClient,
+  context: Pick<TrustedGitHubContext, "headSha" | "owner" | "repo" | "pullRequest">,
+): Promise<boolean> {
+  const pullRequest = await octokit.rest.pulls.get({
+    owner: context.owner,
+    repo: context.repo,
+    pull_number: context.pullRequest,
+  });
+  if (pullRequest.data.head.sha !== context.headSha) return false;
+  const state = await readLatestReviewState(octokit, context);
+  if (!state || state.baseline || state.pendingPublication) return false;
+  if (state.initialFullStatus !== "debouncing" && state.initialFullStatus !== "running") return false;
+  await writeReviewState(octokit, context, {
+    ...state,
+    initialFullStatus: "failed",
+    updatedAt: new Date().toISOString(),
+  });
+  return true;
 }
 
 export function validateReportPublicationIdentity(
@@ -1391,28 +1446,38 @@ export async function concludeRunningChecks(input: {
   readonly context: CheckTarget;
   readonly message: string;
   readonly octokit: OctokitClient;
-}): Promise<number> {
+}): Promise<{
+  /**
+   * Who holds the review checks on this head: this attempt, no review at all,
+   * another attempt still running, or a review that published its verdict.
+   */
+  readonly holder: "this-attempt" | "none" | "other-attempt" | "published";
+  readonly concluded: number;
+  readonly failed: readonly UnconcludedCheck[];
+}> {
   const owner = await latestCheck(input.octokit, input.context);
+  if (owner === undefined) return { holder: "none", concluded: 0, failed: [] };
   // The attempt still owns the runs while its aggregate is running, and after
   // it concluded the aggregate as incomplete itself (the marker is kept), so a
   // second pass can still reach an axis whose first update was rejected.
-  const owned = owner !== undefined &&
-    reviewAttemptOf(owner.output?.text) === input.attempt &&
-    (owner.status !== "completed" || owner.conclusion === "action_required");
-  if (!owned) return 0;
-  const [axes, aggregate] = await Promise.allSettled([
-    failRunningAxisChecks(input.octokit, input.context, input.message),
-    owner.status === "completed"
-      ? Promise.resolve(false)
-      : concludeRunningAggregateCheck({ ...input, existing: owner }),
-  ]);
-  const failures = [axes, aggregate].flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : []);
-  if (failures.length > 0) {
-    throw new AggregateError(failures, "Some review checks could not be concluded");
+  const incomplete = owner.status !== "completed" || owner.conclusion === "action_required";
+  if (!incomplete) return { holder: "published", concluded: 0, failed: [] };
+  if (reviewAttemptOf(owner.output?.text) !== input.attempt) {
+    // An attempt that ended incomplete itself leaves nothing running to defer to.
+    return { holder: owner.status === "completed" ? "none" : "other-attempt", concluded: 0, failed: [] };
   }
-  return (axes.status === "fulfilled" ? axes.value : 0) +
-    (aggregate.status === "fulfilled" && aggregate.value ? 1 : 0);
+  const [axes, aggregate] = await Promise.all([
+    concludeRunningAxisChecks(input.octokit, input.context, input.message),
+    owner.status === "completed"
+      ? Promise.resolve<UnconcludedCheck | boolean>(false)
+      : concludeRunningAggregateCheck({ ...input, existing: owner })
+        .catch((error: unknown) => unconcludedCheck(owner.name, error)),
+  ]);
+  return {
+    holder: "this-attempt",
+    concluded: axes.concluded + (aggregate === true ? 1 : 0),
+    failed: [...axes.failed, ...typeof aggregate === "object" ? [aggregate] : []],
+  };
 }
 
 async function concludeRunningAggregateCheck(input: {

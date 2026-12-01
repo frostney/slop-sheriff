@@ -267,6 +267,18 @@ turn that did not publish a validated artifact becomes a failed Check; an
 initial failure marks the baseline lost so a later webhook cannot silently run
 a second full review.
 
+A session that ends without `turn.failed`, because a durable step exhausted its
+retries and Eve emitted only `session.failed`, takes the same course through
+the GitHub channel's `session.failed` handler. While the session's review
+attempt still holds the checks on the head it was accepted for, the handler
+concludes the ones still running as `action_required` and, if the pull request
+is still on that head with no baseline, records the initial review as failed.
+It does not record the failure envelope, so continuation is not offered. Its
+comment asks for a manual full review only when no other attempt is running
+and no verdict was published on that head. The handler reads which attempt
+holds the checks and then updates them; a replacement that takes the runs over
+between those calls can still have them concluded.
+
 A current-head failure also records a bounded, sanitized envelope beside the
 unchanged successful baseline. It binds the failed stage and completed axes to
 the trusted base, head, effective patch, plan, session, turn, and recovery
