@@ -36,7 +36,7 @@ test.each([false, true])("failed review check never claims completion (existing 
       if (!name.includes(" / ")) aggregateReads.push(name);
       // Only the legacy-name query lists the legacy run, as GitHub filters by check_name.
       const legacy = existing && name === "known-good-review";
-      return json({ total_count: legacy ? 1 : 0, check_runs: legacy ? [{ id: 123, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial" }] : [] });
+      return json({ total_count: legacy ? 1 : 0, check_runs: legacy ? [{ id: 123, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial", app: { id: 101 } }] : [] });
     }
     writes.push(JSON.parse(String(init?.body)));
     targets.push(`${init?.method} ${new URL(String(resource)).pathname}`);
@@ -584,6 +584,7 @@ describe("GitHub publication lifecycle", () => {
             return json({
               check_runs: legacy ? [
                 {
+                  app: { id: 101 },
                   conclusion: "failure",
                   external_id: "known-good-review:7:head",
                   id: 91,
@@ -647,7 +648,7 @@ describe("GitHub publication lifecycle", () => {
           if (method === "GET" && url.pathname.endsWith("/check-runs")) {
             return json({
               check_runs: checkExists && url.searchParams.get("check_name") === "known-good-review"
-                ? [{ id: 91, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial" }]
+                ? [{ id: 91, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial", app: { id: 101 } }]
                 : [],
               total_count: checkExists && url.searchParams.get("check_name") === "known-good-review" ? 1 : 0,
             });
