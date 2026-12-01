@@ -80,7 +80,8 @@ function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean } = {}) 
         if (method === "GET" && listed) {
           const named = runs.filter((run) =>
             run.head_sha === listed[1] && run.name === url.searchParams.get("check_name"));
-          return Response.json({ total_count: named.length, check_runs: named });
+          // Octokit's paginator reads the response URL.
+          return Object.defineProperty(Response.json({ total_count: named.length, check_runs: named }), "url", { value: url.href });
         }
         if (method === "POST" && url.pathname === "/repos/acme/widget/check-runs") {
           const run: Run = {

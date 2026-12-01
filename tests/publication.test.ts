@@ -28,15 +28,26 @@ const botUser = { id: 123, login: "known-good-review[bot]", type: "Bot" };
 
 test.each([false, true])("failed review check never claims completion (existing check: %s)", async (existing) => {
   const writes: unknown[] = [];
-  const octokit = new Octokit({ request: { fetch: async (_resource: Request | string | URL, init?: RequestInit) => {
+  const targets: string[] = [];
+  const aggregateReads: string[] = [];
+  const octokit = new Octokit({ request: { fetch: async (resource: Request | string | URL, init?: RequestInit) => {
     if ((init?.method ?? "GET") === "GET") {
-      return json({ check_runs: existing ? [{ id: 123, name: "known-good-review", status: "in_progress" }] : [] });
+      const name = new URL(String(resource)).searchParams.get("check_name") ?? "";
+      if (!name.includes(" / ")) aggregateReads.push(name);
+      // Only the legacy-name query lists the legacy run, as GitHub filters by check_name.
+      const legacy = existing && name === "known-good-review";
+      return json({ total_count: legacy ? 1 : 0, check_runs: legacy ? [{ id: 123, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial" }] : [] });
     }
     writes.push(JSON.parse(String(init?.body)));
+    targets.push(`${init?.method} ${new URL(String(resource)).pathname}`);
     return json({ id: 123, html_url: "https://github.com/acme/widget/runs/123" });
   } } });
   await publishFailClosedCheck({ context: context(), octokit, message: "Review stopped at axes; no lanes completed." });
   expect(writes).toHaveLength(1);
+  // The selected run is updated in place; a new run is created only when none exists.
+  expect(targets).toEqual([existing ? "PATCH /repos/acme/widget/check-runs/123" : "POST /repos/acme/widget/check-runs"]);
+  // The aggregate is selected once, and that selection is the one written.
+  expect(aggregateReads.sort()).toEqual(["known-good-review", "slop-sheriff"]);
   const check = z.object({
     conclusion: z.string(), output: z.object({ title: z.string(), summary: z.string() }),
   }).parse(writes[0]);
@@ -122,10 +133,11 @@ interface CapturedRequest {
 }
 
 function json(value: unknown, status = 200): Response {
-  return Response.json(value, {
+  // A fetched response carries its URL, which Octokit's paginate reads.
+  return Object.defineProperty(Response.json(value, {
     headers: { "content-type": "application/json" },
     status,
-  });
+  }), "url", { value: "https://api.github.com/fixture" });
 }
 
 function graphqlOperation(body: unknown): string {
@@ -231,7 +243,7 @@ describe("GitHub publication lifecycle", () => {
             head: { sha: ++headReads >= changedOnRead ? "new-head" : "head" },
           });
           if (path.endsWith("/files")) return json([]);
-          if (method === "GET" && path.endsWith("/check-runs")) return json({ check_runs: [] });
+          if (method === "GET" && path.endsWith("/check-runs")) return json({ total_count: 0, check_runs: [] });
           if (method === "POST" && path.endsWith("/check-runs")) return json({ id: 1, html_url: "https://github.com/acme/widget/runs/1" });
           if (method === "GET" && path.endsWith("/issues/7/comments")) return json([]);
           if (method === "POST" && path.endsWith("/issues/7/comments")) return json({ id: 401, user: botUser });
@@ -568,16 +580,18 @@ describe("GitHub publication lifecycle", () => {
             path: url.pathname,
           });
           if (method === "GET" && url.pathname.endsWith("/check-runs")) {
+            const legacy = url.searchParams.get("check_name") === "known-good-review";
             return json({
-              check_runs: [
+              check_runs: legacy ? [
                 {
                   conclusion: "failure",
+                  external_id: "known-good-review:7:head",
                   id: 91,
                   name: "known-good-review",
                   status: "completed",
                 },
-              ],
-              total_count: 1,
+              ] : [],
+              total_count: legacy ? 1 : 0,
             });
           }
           if (method === "POST" && url.pathname.endsWith("/check-runs")) {
@@ -632,10 +646,10 @@ describe("GitHub publication lifecycle", () => {
 
           if (method === "GET" && url.pathname.endsWith("/check-runs")) {
             return json({
-              check_runs: checkExists
-                ? [{ id: 91, name: "known-good-review", status: "in_progress" }]
+              check_runs: checkExists && url.searchParams.get("check_name") === "known-good-review"
+                ? [{ id: 91, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial" }]
                 : [],
-              total_count: checkExists ? 1 : 0,
+              total_count: checkExists && url.searchParams.get("check_name") === "known-good-review" ? 1 : 0,
             });
           }
           if (method === "POST" && url.pathname.endsWith("/check-runs")) {

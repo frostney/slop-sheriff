@@ -1,6 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { Octokit } from "@octokit/rest";
-import { defaultGitHubAuth, type GitHubInboundContext } from "eve/channels/github";
+import { defaultGitHubAuth, githubChannel, type GitHubInboundContext } from "eve/channels/github";
 import { axisCheckName, checkName } from "../src/github/publication";
 import { reviewAxes } from "../src/review/axes";
 import { effectivePatchFingerprint } from "../src/review/effective-patch";
@@ -14,15 +14,19 @@ import { reviewBotLogin } from "../src/github/comment-identity";
 import { decodeReviewState, encodeReviewState } from "../src/github/review-state";
 import * as chatAdapter from "../src/github/chat-adapter";
 import * as connectChannel from "../src/github/connect-channel";
+import { ContextContainer, contextStorage } from "./fixtures/eve-context";
+import { SandboxKey, SessionKey } from "../node_modules/eve/dist/src/context/keys.js";
 
 // Exercise the production channel module: only Vercel Connect credentials and
 // the installation Octokit are replaced, so the tests fail if the channel stops
-// registering `session.failed`, stops reading the attempt from its state, or
-// stops routing `@slop-sheriff continue` to the publication-only retry.
+// registering `session.failed`, stops reading the attempt from its state, stops
+// routing `@slop-sheriff continue` to the publication-only retry, or stops
+// replacing Eve's turn checkout (`turn.started`).
 
 interface Run {
   readonly id: number;
   readonly name: string;
+  readonly external_id: string;
   status: string;
   conclusion: string | null;
   output?: { readonly text?: string } | undefined;
@@ -44,7 +48,7 @@ const octokit = new Octokit({
       if (method === "GET" && url.pathname === "/repos/acme/widget/commits/accepted/check-runs") {
         const name = url.searchParams.get("check_name");
         const matching = runs.filter((run) => run.name === name);
-        return Response.json({ total_count: matching.length, check_runs: matching });
+        return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching }), "url", { value: url.href });
       }
       const update = url.pathname.match(/^\/repos\/acme\/widget\/check-runs\/(\d+)$/);
       if (method === "PATCH" && update) {
@@ -119,7 +123,8 @@ async function pullRequestEight(url: URL, method: string, init?: RequestInit): P
   }
   if (method === "GET" && path === `/repos/acme/widget/commits/${eight.head}/check-runs`) {
     const matching = eight.runs.filter((run) => run.name === url.searchParams.get("check_name"));
-    return Response.json({ total_count: matching.length, check_runs: matching });
+    // Octokit's paginator reads the response URL.
+    return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching }), "url", { value: url.href });
   }
   const update = path.match(/^\/repos\/acme\/widget\/check-runs\/(8\d{2})$/);
   if (method === "PATCH" && update) {
@@ -192,11 +197,13 @@ test("the registered channel handler concludes the failed attempt's checks from 
       name: checkName,
       status: "in_progress",
       conclusion: null,
+      external_id: "known-good-review:7:base:accepted:full:initial",
       output: { text: `<!-- slop-sheriff:review-attempt:${attempt} -->` },
     },
     ...reviewAxes.map((axis, index) => ({
       id: 10 + index,
       name: axisCheckName(axis),
+      external_id: `${axisCheckName(axis)}:7:accepted`,
       status: "in_progress",
       conclusion: null,
     })),
@@ -361,4 +368,80 @@ test("`@slop-sheriff continue` leaves a staged report to the review that is stil
     expect([aggregate, eight.writes]).toEqual([aggregate, []]);
     expect(eight.runs).toEqual(before);
   }
+});
+
+/** A session sandbox that records every call a channel event makes on it, acquiring it included. */
+function recordingTurnContext() {
+  const calls: unknown[][] = [];
+  const record = (name: string, result?: unknown) => async (...args: unknown[]) => {
+    calls.push([name, ...args]);
+    return result;
+  };
+  const sandbox = {
+    id: "sandbox_turn",
+    readBinaryFile: record("readBinaryFile"),
+    readFile: record("readFile"),
+    readTextFile: record("readTextFile"),
+    removePath: record("removePath"),
+    resolvePath: (path: string) => {
+      calls.push(["resolvePath", path]);
+      return path.startsWith("/") ? path : path === "." ? "/workspace" : `/workspace/${path}`;
+    },
+    run: record("run", { exitCode: 0, stdout: "", stderr: "" }),
+    setNetworkPolicy: record("setNetworkPolicy"),
+    spawn: record("spawn"),
+    writeBinaryFile: record("writeBinaryFile"),
+    writeFile: record("writeFile"),
+  };
+  const context = new ContextContainer();
+  context.set(SessionKey, { sessionId: "wrun_turn", auth: null, turn: null, parent: undefined } as never);
+  // Acquiring or stopping the session's sandbox is recorded too.
+  context.set(SandboxKey, { get: record("getSandbox", sandbox), stop: record("stopSandbox") } as never);
+  const state = {
+    baseRef: "main", baseSha: "b".repeat(40), checkoutPath: null as string | null, conversationKind: "pull_request",
+    defaultBranch: "main", headRef: "feature", headSha: "a".repeat(40), installationId: 1, issueNumber: 7,
+    owner: "acme", pullRequestNumber: 7, repo: "widget", repositoryId: 99,
+    reviewCommentId: null, reviewThreadRootCommentId: null, triggeringCommentId: null,
+    triggeringUserLogin: "maintainer",
+  };
+  async function startTurn(target: Adapter): Promise<void> {
+    const handler = target["turn.started"];
+    expect(typeof handler).toBe("function");
+    await contextStorage.run(context, async () => {
+      await (handler as (data: unknown, context: unknown) => Promise<void> | void)(
+        { turnId: "turn_1" },
+        target.createAdapterContext({ state, ctx: undefined, session: undefined }),
+      );
+    });
+  }
+  return { calls, state, startTurn };
+}
+
+test("Eve's default turn.started checks the repository out under a policy open to every host", async () => {
+  // A canary for upgrades: the channel's override protects the sandbox only
+  // while Eve's checkout, the policy and the git work, runs from `turn.started`.
+  // If Eve moves either out of it, this fails.
+  const turn = recordingTurnContext();
+  const plain = githubChannel({
+    credentials: { installationToken: async () => "installation-token", webhookVerifier: async () => true },
+    progress: { reactions: false },
+  }) as unknown as { readonly adapter: Adapter };
+  await turn.startTurn(plain.adapter);
+  expect(turn.calls.filter(([name]) => name === "setNetworkPolicy")).toEqual([["setNetworkPolicy", expect.objectContaining({
+    allow: expect.objectContaining({ "*": [] }),
+  })]]);
+  const commands = turn.calls.filter(([name]) => name === "run").map(([, input]) => (input as { readonly command: string }).command);
+  // Any spelling of the fetch and the checkout, `git -C <dir> ...` included.
+  expect(commands.some((command) => /\bgit\b(?:\s+-C\s+\S+)?(?:\s+-\S+)*\s+fetch\b/.test(command))).toBe(true);
+  expect(commands.some((command) => /\bgit\b(?:\s+-C\s+\S+)?(?:\s+-\S+)*\s+checkout\b/.test(command))).toBe(true);
+  expect(turn.state.checkoutPath).toBe("/workspace");
+});
+
+test("the channel's turn.started leaves the review sandbox and its network policy untouched", async () => {
+  // The channel's own handler must never reach the sandbox: the review's
+  // scoped checkout is the only code that changes its network policy.
+  const turn = recordingTurnContext();
+  await turn.startTurn(adapter);
+  expect(turn.calls).toEqual([]);
+  expect(turn.state.checkoutPath).toBeNull();
 });

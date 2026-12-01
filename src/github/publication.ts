@@ -288,26 +288,52 @@ async function reviewWasSubmitted(
   return false;
 }
 
-type CheckTarget = Pick<TrustedGitHubContext, "headSha" | "owner" | "repo">;
+type CheckTarget = Pick<TrustedGitHubContext, "headSha" | "owner" | "pullRequest" | "repo">;
 
+/**
+ * The pull request a review check run belongs to. Every external id this app
+ * writes, current and legacy, names it as its second `:`-separated field.
+ */
+export function checkRunPullRequest(externalId: string | null | undefined): number | null {
+  const field = externalId?.split(":")[1];
+  return field !== undefined && /^[1-9]\d*$/.test(field) ? Number(field) : null;
+}
+
+/**
+ * This pull request's review check runs with this name on its head, newest
+ * first. Check runs live on a commit, and pull requests can share a head
+ * commit, so a run is only this pull request's when its external id names it.
+ * `filter=all` also lists completed runs that a newer completion on the same
+ * commit, such as another pull request's, would otherwise hide.
+ */
+export async function reviewCheckRuns(
+  octokit: OctokitClient,
+  context: CheckTarget,
+  name = checkName,
+) {
+  const names = [...new Set([name, name.replace(/^slop-sheriff(?= \/|$)/, legacyCheckName)])];
+  const listed = await Promise.all(names.map((check_name) =>
+    octokit.paginate(octokit.rest.checks.listForRef, {
+      owner: context.owner,
+      repo: context.repo,
+      ref: context.headSha,
+      check_name,
+      filter: "all",
+      per_page: 100,
+    })));
+  return listed.flat()
+    .filter((check) =>
+      names.includes(check.name) && checkRunPullRequest(check.external_id) === context.pullRequest)
+    .sort((left, right) => right.id - left.id);
+}
+
+/** The newest of this pull request's review check runs with this name. */
 async function latestCheck(
   octokit: OctokitClient,
   context: CheckTarget,
   name = checkName,
 ) {
-  const names = [name, name.replace(/^slop-sheriff(?= \/|$)/, legacyCheckName)];
-  const listed = await Promise.all([...new Set(names)].map((check_name) =>
-    octokit.rest.checks.listForRef({
-      owner: context.owner,
-      repo: context.repo,
-      ref: context.headSha,
-      check_name,
-      per_page: 100,
-    }),
-  ));
-  return listed.flatMap((page) => page.data.check_runs)
-    .filter((check) => names.includes(check.name))
-    .sort((left, right) => right.id - left.id)[0];
+  return (await reviewCheckRuns(octokit, context, name))[0];
 }
 
 async function upsertCheck(
@@ -316,8 +342,10 @@ async function upsertCheck(
   report: ReviewReport,
   config: Pick<ReviewConfig, "blocking" | "profile"> & Partial<Pick<ReviewConfig, "personality">>,
   forcedConclusion?: "action_required",
+  /** The aggregate run a caller already selected for this write, if any. */
+  selected?: Awaited<ReturnType<typeof latestCheck>> | null,
 ) {
-  const existing = await latestCheck(octokit, context);
+  const existing = selected === undefined ? await latestCheck(octokit, context) : selected ?? undefined;
   const common = {
     owner: context.owner,
     repo: context.repo,
@@ -1543,12 +1571,14 @@ export async function publishFailClosedCheck(input: {
     verifiedClaims: [],
     limitations: [input.message],
   };
+  // Write the run the early return above was decided on.
   const check = await upsertCheck(
     input.octokit,
     input.context,
     report,
     { blocking: true, profile: "balanced" },
     "action_required",
+    existing ?? null,
   );
   return (
     check.html_url ??
