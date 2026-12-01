@@ -1147,7 +1147,9 @@ export async function settleFailedInitialReview(
     state.baseline.report.scope.base === pullRequest.data.base.sha;
   const staged = state?.pendingPublication?.identity;
   // The retry itself checks the whole identity, the effective patch included.
+  // An earlier envelope from another stage keeps the retry from publishing.
   const stagedReport = staged !== undefined && state?.baseline?.head !== context.headSha &&
+    (state?.failure === undefined || state.failure.failedStage === "publication") &&
     staged.pullRequest === context.pullRequest && staged.headSha === context.headSha &&
     staged.baseSha === pullRequest.data.base.sha;
   const unchanged = { headMoved: false, draft, verdictOnHead, markedFailed: false, stagedReport };
@@ -1210,14 +1212,16 @@ export function validateReportPublicationIdentity(
  * After a failure at the publication stage, it is the staged report, which
  * must match the trusted review or this throws. After a review attempt that
  * stopped with no failure envelope (Eve emitted `session.failed` alone), it is
- * a staged report for exactly this review once no review is running on the
- * head any more; a report staged for another head or patch is not offered.
- * A failure at any other stage resumes nothing here.
+ * a staged report for exactly this review, and only once the pull request's
+ * newest aggregate check was concluded as incomplete (`attemptStopped`): a
+ * running review, or one completing its own publication, publishes it itself.
+ * A report staged for another head or patch is not offered, and a failure at
+ * any other stage resumes nothing here.
  */
 export function pendingPublicationRetry(
   state: ReviewState,
   context: TrustedGitHubContext,
-  reviewRunning: boolean,
+  attemptStopped: boolean,
 ): NonNullable<ReviewState["pendingPublication"]> | null {
   const pending = state.pendingPublication;
   if (!pending) return null;
@@ -1226,7 +1230,7 @@ export function pendingPublicationRetry(
     validateReportPublicationIdentity(context, pending.identity);
     return pending;
   }
-  if (reviewRunning || state.baseline?.head === context.headSha) return null;
+  if (!attemptStopped || state.baseline?.head === context.headSha) return null;
   try {
     validateReportPublicationIdentity(context, pending.identity);
   } catch {

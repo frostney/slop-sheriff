@@ -240,15 +240,16 @@ test("the registered channel handler concludes the failed attempt's checks from 
   expect(decodeReviewState(stateComments[0]?.body ?? "")).toMatchObject({ initialFullStatus: "failed" });
 });
 
-function stageOnPullRequestEight(aggregateStatus: "completed" | "in_progress") {
-  const incomplete = aggregateStatus === "completed";
+function stageOnPullRequestEight(aggregate: "stopped" | "running" | "publishing") {
+  const aggregateStatus = aggregate === "running" ? "in_progress" : "completed";
+  const incomplete = aggregate === "stopped";
   eight.runs.splice(0, eight.runs.length,
     {
       id: 801,
       name: checkName,
       external_id: `known-good-review:8:${eight.base}:${eight.head}:full:initial`,
       status: aggregateStatus,
-      conclusion: incomplete ? "action_required" : null,
+      conclusion: incomplete ? "action_required" : aggregate === "publishing" ? "success" : null,
       output: { text: "<!-- slop-sheriff:review-attempt:delivery-8 -->" },
     },
     ...reviewAxes.map((axis, index) => ({
@@ -256,7 +257,7 @@ function stageOnPullRequestEight(aggregateStatus: "completed" | "in_progress") {
       name: axisCheckName(axis),
       external_id: `${axisCheckName(axis)}:8:${eight.head}`,
       status: aggregateStatus,
-      conclusion: incomplete ? "action_required" : null,
+      conclusion: incomplete ? "action_required" : aggregate === "publishing" ? "success" : null,
     })),
   );
   const report = {
@@ -329,7 +330,7 @@ async function commentOnPullRequestEight(body: string) {
 }
 
 test("`@slop-sheriff continue` publishes a report staged before a session-only failure and resumes nothing else", async () => {
-  stageOnPullRequestEight("completed");
+  stageOnPullRequestEight("stopped");
   const sends = await commentOnPullRequestEight("@slop-sheriff continue");
 
   // No session turn: the route answered the comment itself.
@@ -345,12 +346,17 @@ test("`@slop-sheriff continue` publishes a report staged before a session-only f
   );
 });
 
-test("`@slop-sheriff continue` leaves a staged report to the review that is still running", async () => {
-  stageOnPullRequestEight("in_progress");
-  const sends = await commentOnPullRequestEight("@slop-sheriff continue");
+test("`@slop-sheriff continue` leaves a staged report to the review that is still running or publishing it", async () => {
+  // Running, or completing its own publication: the verdict is on the checks
+  // and the state still holds the staged report until the baseline is written.
+  for (const aggregate of ["running", "publishing"] as const) {
+    stageOnPullRequestEight(aggregate);
+    const before = structuredClone(eight.runs);
+    const sends = await commentOnPullRequestEight("@slop-sheriff continue");
 
-  // The response goes to the running session, as before; nothing is published.
-  expect(sends).toHaveLength(1);
-  expect(eight.writes).toEqual([]);
-  expect(eight.runs.every((run) => run.status === "in_progress")).toBe(true);
+    // The response goes to the session, as before; nothing is published.
+    expect([aggregate, sends.length]).toEqual([aggregate, 1]);
+    expect([aggregate, eight.writes]).toEqual([aggregate, []]);
+    expect(eight.runs).toEqual(before);
+  }
 });

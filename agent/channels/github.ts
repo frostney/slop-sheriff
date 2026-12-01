@@ -79,6 +79,7 @@ const checkRunsSchema = z.object({
       id: z.number().int().positive(),
       name: z.string(),
       status: z.string(),
+      conclusion: z.string().nullable().optional(),
       external_id: z.string().nullable().optional(),
     }),
   ),
@@ -188,7 +189,10 @@ async function fetchActiveReviewIdentity(
       baseSha,
       headSha,
     });
-    if (identity) return { identity, running: check.status !== "completed" };
+    if (identity) {
+      // Concluded as incomplete: the attempt stopped without publishing.
+      return { identity, stopped: check.status === "completed" && check.conclusion === "action_required" };
+    }
   }
   return null;
 }
@@ -266,7 +270,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
   if (!activeReview) {
     throw new Error("No current-head review identity was found");
   }
-  const { identity: activeIdentity, running: reviewRunning } = activeReview;
+  const { identity: activeIdentity, stopped: attemptStopped } = activeReview;
   const patchFingerprint = effectivePatchFingerprint(patchFiles);
   const failure = state.kind === "valid" ? state.state.failure : undefined;
   if (failure) {
@@ -366,7 +370,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
     config,
     context: admittedContext,
     octokit: githubAdapter(context.installationId).octokit,
-    reviewRunning,
+    attemptStopped,
     state,
   };
 }
@@ -640,7 +644,7 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
       // failure envelope (`session.failed` alone) after staging its report,
       // publishes the staged report and resumes nothing else.
       const pending = restored.state.kind === "valid"
-        ? pendingPublicationRetry(restored.state.state, restored.context, restored.reviewRunning)
+        ? pendingPublicationRetry(restored.state.state, restored.context, restored.attemptStopped)
         : null;
       if (pending || failure?.failedStage === "publication") {
         const staged = pending

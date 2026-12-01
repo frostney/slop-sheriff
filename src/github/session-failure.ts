@@ -1,6 +1,11 @@
 import type { Octokit } from "@octokit/rest";
 import { boundedText } from "./deterministic-presentation";
-import { concludeRunningChecks, settleFailedInitialReview, type UnconcludedCheck } from "./publication";
+import {
+  concludeRunningChecks,
+  reviewCheckNames,
+  settleFailedInitialReview,
+  type UnconcludedCheck,
+} from "./publication";
 
 /** The `session.failed` event data Eve passes to a channel. */
 export interface FailedSessionEvent {
@@ -130,7 +135,12 @@ export async function concludeFailedSession(input: {
       if (settled.headMoved) next = "head-moved";
       else if (next === "rerun" && settled.verdictOnHead) next = "verdict-published";
       else if (next === "rerun" && settled.draft) next = "draft";
-      else if (next === "rerun" && settled.stagedReport) next = "publish-staged";
+      // The retry publishes only once this attempt's aggregate check reads as
+      // incomplete, so it is offered only when that check was concluded.
+      else if (next === "rerun" && settled.stagedReport && result.holder === "this-attempt" &&
+        !failed.some((check) => reviewCheckNames.some((name) => name === check.check))) {
+        next = "publish-staged";
+      }
     }
   } catch (error) {
     console.error(JSON.stringify({

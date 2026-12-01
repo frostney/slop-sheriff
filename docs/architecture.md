@@ -279,10 +279,13 @@ pending publication, it records the initial review as failed, creating the
 review state when the pull request has no state comment at all; a state
 comment that does not decode is left for recovery. It does not record a
 failure envelope. When the attempt had already staged its validated report for
-that head on the current base, the comment offers `@slop-sheriff continue`,
-which publishes the staged report once no review is running on the head; the
-retry accepts such a report only when it matches the trusted review, effective
-patch included, and resumes no other stage. Otherwise the comment asks for
+that head on the current base, no envelope from another stage is recorded, and
+the handler concluded the attempt's aggregate check, the comment offers
+`@slop-sheriff continue`. That publishes the staged report while the pull
+request's newest aggregate check reads as incomplete; a running review, or one
+completing its own publication, is left to publish it. The retry accepts such a
+report only when it matches the trusted review, effective patch included, and
+resumes no other stage. Otherwise the comment asks for
 a manual full review only when the handler found no other attempt running, no
 verdict published for that head on the current base, the pull request still
 on that head and not a draft; when the pull request has moved, it names the

@@ -43,7 +43,7 @@ interface Run {
 
 const botUser = { id: 123, login: reviewBotLogin, type: "Bot" };
 
-function fakeGitHub() {
+function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean } = {}) {
   const runs: Run[] = [];
   const comments: { id: number; body: string }[] = [];
   const writes: string[] = [];
@@ -97,6 +97,9 @@ function fakeGitHub() {
         if (method === "PATCH" && update) {
           const run = runs.find((candidate) => candidate.id === Number(update[1]));
           if (!run) return Response.json({ message: "Not Found" }, { status: 404 });
+          if (options.rejectAggregateUpdate && run.name === checkName) {
+            return Response.json({ message: "Validation Failed" }, { status: 422 });
+          }
           run.status = String(body.status ?? run.status);
           run.conclusion = (body.conclusion as string | undefined) ?? null;
           if (body.output) run.output = body.output as Run["output"];
@@ -134,6 +137,15 @@ const identity: ReportAssemblyIdentity = {
   reviewPaths: [],
   activeAxes: [...reviewAxes],
   selectedFindingIds: [],
+};
+
+// An envelope a turn failure wrote for this review (its stage is set per test).
+const identityEnvelope = {
+  schemaVersion: 1, executionRevision: "review-recovery-v1",
+  baseSha: base, headSha: head, patchFingerprint: "a".repeat(64), planKind: "full",
+  activeAxes: [...reviewAxes], selectedFindingIds: [], completedAxes: [],
+  errorClass: "MODEL_CALL_FAILED", retryEligible: true,
+  run: { sessionId: "session-1", turnId: "turn-1" },
 };
 
 const report = {
@@ -180,11 +192,11 @@ test("a report staged before a session-only failure is offered to, and published
   expect(failed).toMatchObject({ initialFullStatus: "running", pendingPublication: { identity } });
   expect(failed?.failure).toBeUndefined();
 
-  // The retry takes the staged report only once nothing runs on the head, and
-  // only for the exact review it was staged for.
-  expect(pendingPublicationRetry(failed!, context, true)).toBeNull();
-  expect(pendingPublicationRetry(failed!, { ...context, patchFingerprint: "d".repeat(64) }, false)).toBeNull();
-  expect(pendingPublicationRetry(failed!, context, false)?.report).toEqual(report);
+  // The retry takes the staged report only once the attempt stopped (its
+  // aggregate check reads as incomplete), and only for the exact review.
+  expect(pendingPublicationRetry(failed!, context, false)).toBeNull();
+  expect(pendingPublicationRetry(failed!, { ...context, patchFingerprint: "d".repeat(64) }, true)).toBeNull();
+  expect(pendingPublicationRetry(failed!, context, true)?.report).toEqual(report);
 
   const before = writes.length;
   await publishPendingReview({ config: parseReviewConfig(""), context, octokit });
@@ -200,5 +212,59 @@ test("a report staged before a session-only failure is offered to, and published
   const published = await readLatestReviewState(octokit, context);
   expect(published).toMatchObject({ initialFullStatus: "completed", baseline: { head } });
   expect(published?.pendingPublication).toBeUndefined();
-  expect(pendingPublicationRetry(published!, context, false)).toBeNull();
+  expect(pendingPublicationRetry(published!, context, true)).toBeNull();
+});
+
+async function stageThenFail(
+  github: ReturnType<typeof fakeGitHub>,
+  state: Partial<ReviewState> = {},
+): Promise<string[]> {
+  await publishInProgressCheck({
+    activeAxes: reviewAxes,
+    attempt: "delivery-1",
+    context,
+    octokit: github.octokit,
+    review: { kind: "full", reason: "initial" },
+  });
+  github.comments.push({
+    id: 900,
+    body: encodeReviewState({
+      schemaVersion: 2, app: "known-good-review", pullRequest: 7, initialFullStatus: "running",
+      baseline: null, updatedAt: "2026-12-01T10:00:00.000Z", ...state,
+    } as ReviewState),
+  });
+  await stageReviewPublication({ context, identity, octokit: github.octokit, report });
+  const posted: string[] = [];
+  await concludeFailedSession({
+    event: failure,
+    octokitFor: () => github.octokit,
+    postComment: async (body) => { posted.push(body); },
+    target: { headSha: head, installationId: 1, owner: "acme", pullRequest: 7, repo: "widget", reviewAttempt: "delivery-1" },
+  });
+  return posted;
+}
+
+test("a staged report is not offered when an earlier failure at another stage keeps the retry from publishing it", async () => {
+  // A turn failed at the axes stage and wrote its envelope; `continue` resumed
+  // the axes, the resumed turn staged its report, then the session failed alone.
+  const github = fakeGitHub();
+  const posted = await stageThenFail(github, {
+    failure: {
+      ...identityEnvelope,
+      failedStage: "axes",
+    },
+  } as Partial<ReviewState>);
+  const state = await readLatestReviewState(github.octokit, context);
+  expect(state?.failure?.failedStage).toBe("axes");
+  expect(pendingPublicationRetry(state!, context, true)).toBeNull();
+  // So the comment asks for a full review instead of offering `continue`.
+  expect(posted).toEqual([failedSessionReason(failure)]);
+});
+
+test("a staged report is not offered while the attempt's aggregate check could not be concluded", async () => {
+  // The aggregate stays running, so the retry would leave `continue` to a session that is gone.
+  const github = fakeGitHub({ rejectAggregateUpdate: true });
+  const posted = await stageThenFail(github);
+  expect(github.runs.find((run) => run.name === checkName)?.status).toBe("in_progress");
+  expect(posted).toEqual([failedSessionReason(failure)]);
 });
