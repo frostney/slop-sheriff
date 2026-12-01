@@ -23,9 +23,12 @@ flowchart LR
 The native Eve GitHub route remains the only inbound webhook path. A thin route
 decorator recognizes GitHub App installation lifecycle payloads, verifies them
 with Eve's existing Connect OIDC verifier, and sends cleanup admission directly
-to Convex. Every other request is delegated unchanged to Eve, which creates one
-durable session per PR conversation, checks out the current PR without exposing
-the installation token, and uses `steer` to cancel stale turns.
+to Convex. Every other request is delegated unchanged to Eve, which keeps one
+conversation address per PR and uses `steer` to cancel stale turns. An accepted
+full or delta review starts a fresh session at that address; a review-control
+response continues the current one (`withFreshReviewSessions`). The
+channel turns off Eve's own checkout; the review's trusted preparation checks
+out the pinned revisions (see [Sandbox and telemetry](#sandbox-and-telemetry)).
 
 The official Chat SDK GitHub adapter is instantiated with the same Connect
 connector and a webhook-specific installation ID. This application uses its
@@ -298,15 +301,19 @@ lane checkpoints; token-limit failures remain ineligible.
 The Vercel/microsandbox backends allow only GitHub domains and deny private
 network ranges. Docker fallback is offline because it cannot broker per-domain
 credentials. GitHub checkout authentication stays in the firewall; no token is
-placed in the sandbox.
+placed in the sandbox. The GitHub channel replaces Eve's default turn checkout
+with a handler that does nothing, because that checkout opens the sandbox to
+every host and brokers the installation token for every github.com path. The
+review's own checkout brokers the token only for the pull request's
+repository, only while it fetches, and then restores the GitHub-only policy.
 
 Sandbox bootstrap aligns `/workspace` ownership with the user that Eve actually
 uses for commands, then verifies the result. The runtime revision key replaces
 durable sandboxes when that contract changes instead of weakening Git's
 ownership checks.
 
-Each turn stops sandbox compute. The durable filesystem is resumed for the
-next delta. A close/merge operation removes `/workspace` contents and stops the
+Each turn stops sandbox compute. The sandbox's filesystem persists for the
+session's later turns; a fresh review session prepares its workspace again. A close/merge operation removes `/workspace` contents and stops the
 sandbox. The GitHub state artifact remains so review history is auditable.
 
 OpenTelemetry inputs and outputs are disabled. Eve emits its normal structural
