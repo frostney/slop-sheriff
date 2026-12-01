@@ -31,6 +31,8 @@ import {
 import {
   parseActiveReviewExternalId,
   pendingPublicationRetry,
+  publishedForComparison,
+  reviewAttemptOf,
   publishFailClosedCheck,
   publishInProgressCheck,
   publishReview,
@@ -180,10 +182,12 @@ async function fetchActiveReviewIdentity(
       headSha,
     });
     if (identity) {
-      // Concluded as incomplete: the attempt stopped without publishing.
-      const stopped = check.status === "completed" && check.conclusion === "action_required" &&
-        typeof check.started_at === "string"
-        ? { kind: identity.kind, acceptedAt: check.started_at }
+      // Concluded as incomplete: the attempt stopped without publishing. Only
+      // the newest aggregate can say so; an older one for this comparison, say
+      // after a retarget, is behind whatever review is newer.
+      const stopped = check === checks[0] && check.status === "completed" &&
+        check.conclusion === "action_required" && typeof check.started_at === "string"
+        ? { kind: identity.kind, acceptedAt: check.started_at, attempt: reviewAttemptOf(check.output?.text) }
         : null;
       return { identity, stopped };
     }
@@ -624,7 +628,7 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
       const restored = await trustedReviewControlAuth(ctx);
       if (
         restored.state.kind === "valid" &&
-        restored.state.state.baseline?.head === restored.context.headSha &&
+        publishedForComparison(restored.state.state, restored.context.headSha, restored.context.baseSha) &&
         !restored.state.state.failure
       ) {
         await ctx.thread.post("The current-head review is already published.");
@@ -651,6 +655,7 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
               context: restored.context,
               octokit: restored.octokit,
               ...(staged ? { staged } : {}),
+              ...(pending ? { admitted: { stagedAt: pending.stagedAt, attempt: pending.attempt } } : {}),
             });
           } catch (error) {
             console.error("known-good-review publication retry failed", error);

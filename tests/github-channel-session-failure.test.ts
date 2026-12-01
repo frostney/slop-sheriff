@@ -247,7 +247,7 @@ test("the registered channel handler concludes the failed attempt's checks from 
   expect(decodeReviewState(stateComments[0]?.body ?? "")).toMatchObject({ initialFullStatus: "failed" });
 });
 
-function stageOnPullRequestEight(aggregate: "stopped" | "running" | "publishing") {
+function stageOnPullRequestEight(aggregate: "stopped" | "running" | "publishing", newerForOtherBase = false) {
   const aggregateStatus = aggregate === "running" ? "in_progress" : "completed";
   const incomplete = aggregate === "stopped";
   eight.runs.splice(0, eight.runs.length,
@@ -291,10 +291,19 @@ function stageOnPullRequestEight(aggregate: "stopped" | "running" | "publishing"
         },
         report,
         stagedAt: "2026-12-01T10:00:00.000Z",
+        attempt: "delivery-8",
       },
       updatedAt: "2026-12-01T10:00:00.000Z",
     } as Parameters<typeof encodeReviewState>[0]),
   });
+  if (newerForOtherBase) {
+    // A newer review of another base on the same head, still running.
+    eight.runs.push({
+      id: 802, name: checkName, external_id: `known-good-review:8:${"d".repeat(40)}:${eight.head}:full:initial`,
+      started_at: "2026-12-01T11:00:00.000Z", status: "in_progress", conclusion: null,
+      output: { text: "<!-- slop-sheriff:review-attempt:delivery-9 -->" },
+    });
+  }
   eight.writes.length = 0;
 }
 
@@ -368,6 +377,16 @@ test("`@slop-sheriff continue` leaves a staged report to the review that is stil
     expect([aggregate, eight.writes]).toEqual([aggregate, []]);
     expect(eight.runs).toEqual(before);
   }
+});
+
+test("`@slop-sheriff continue` reads only the newest aggregate: an older stopped one for this base admits nothing", async () => {
+  // Retargeted back to this base while a newer review of the other base runs.
+  stageOnPullRequestEight("stopped", true);
+  const before = structuredClone(eight.runs);
+  const sends = await commentOnPullRequestEight("@slop-sheriff continue");
+  expect(sends).toHaveLength(1);
+  expect(eight.writes).toEqual([]);
+  expect(eight.runs).toEqual(before);
 });
 
 /** A session sandbox that records every call a channel event makes on it, acquiring it included. */

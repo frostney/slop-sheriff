@@ -327,6 +327,14 @@ export async function reviewCheckRuns(
     .sort((left, right) => right.id - left.id);
 }
 
+/** The attempt whose owner marker the pull request's newest aggregate check carries. */
+export async function reviewCheckOwner(
+  octokit: OctokitClient,
+  context: CheckTarget,
+): Promise<string | null> {
+  return reviewAttemptOf((await latestCheck(octokit, context))?.output?.text);
+}
+
 /** The newest of this pull request's review check runs with this name. */
 async function latestCheck(
   octokit: OctokitClient,
@@ -1160,8 +1168,8 @@ export async function settleFailedInitialReview(
   octokit: OctokitClient,
   context: Pick<TrustedGitHubContext, "headSha" | "owner" | "repo" | "pullRequest">,
   owned: boolean,
-  /** The attempt's own aggregate check, which dates and names its plan. */
-  aggregate: { readonly externalId: string | null; readonly startedAt: string | null } | null = null,
+  /** The attempt's own aggregate check, which dates and names its plan and attempt. */
+  aggregate: StoppedAggregate | null = null,
 ): Promise<FailedReviewSettlement> {
   const pullRequest = await octokit.rest.pulls.get({
     owner: context.owner,
@@ -1173,8 +1181,7 @@ export async function settleFailedInitialReview(
     return { headMoved: true, draft, verdictOnHead: false, markedFailed: false, stagedReport: false };
   }
   const state = await readLatestReviewState(octokit, context);
-  const verdictOnHead = state?.baseline?.head === context.headSha &&
-    state.baseline.report.scope.base === pullRequest.data.base.sha;
+  const verdictOnHead = publishedForComparison(state, context.headSha, pullRequest.data.base.sha);
   const pending = state?.pendingPublication;
   const staged = pending?.identity;
   const kind = parseActiveReviewExternalId(aggregate?.externalId, {
@@ -1184,12 +1191,13 @@ export async function settleFailedInitialReview(
   // The retry itself checks the whole identity, the effective patch included.
   // It publishes under no envelope, or under a publication-stage envelope for
   // this same review; an envelope from another stage or review refuses it.
+  // A closed pull request refuses publication, so it is never offered.
   const stagedReport = pending !== undefined && staged !== undefined &&
-    state?.baseline?.head !== context.headSha &&
+    pullRequest.data.state === "open" && !verdictOnHead &&
     staged.pullRequest === context.pullRequest && staged.headSha === context.headSha &&
     staged.baseSha === pullRequest.data.base.sha &&
     kind !== undefined && aggregate?.startedAt !== null && aggregate?.startedAt !== undefined &&
-    stagedByAttempt(pending, { kind, acceptedAt: aggregate.startedAt }) &&
+    stagedByAttempt(pending, { kind, acceptedAt: aggregate.startedAt, attempt: aggregate.attempt }) &&
     (failure === undefined || (
       failure.failedStage === "publication" && failure.retryEligible &&
       failure.headSha === context.headSha && failure.baseSha === pullRequest.data.base.sha &&
@@ -1257,12 +1265,35 @@ export function validateReportPublicationIdentity(
 export interface StoppedAttempt {
   readonly kind: ActiveReviewIdentity["kind"];
   readonly acceptedAt: string;
+  /** The attempt the check's owner marker names, when it has one. */
+  readonly attempt: string | null;
+}
+
+/** An attempt's own aggregate check, as the failure handler concluded it. */
+export interface StoppedAggregate {
+  readonly externalId: string | null;
+  readonly startedAt: string | null;
+  readonly attempt: string | null;
 }
 
 /**
- * Whether the staged report is the stopped attempt's own: staged for the
- * same plan kind, after the attempt was accepted. A report an
- * earlier attempt staged and a later attempt did not replace fails this.
+ * Whether the review state holds a published verdict for this exact
+ * comparison. A verdict for the same head against another base does not
+ * count: retargeting a pull request keeps its head.
+ */
+export function publishedForComparison(
+  state: Pick<ReviewState, "baseline"> | null | undefined,
+  headSha: string,
+  baseSha: string,
+): boolean {
+  return state?.baseline?.head === headSha && state.baseline.report.scope.base === baseSha;
+}
+
+/**
+ * Whether the staged report is the stopped attempt's own: staged by that
+ * attempt, for the same plan kind, after the attempt was accepted. A report
+ * an earlier attempt staged, even after a later attempt took over its checks,
+ * fails this; so does one staged before attempts were recorded.
  */
 function stagedByAttempt(
   pending: NonNullable<ReviewState["pendingPublication"]>,
@@ -1270,7 +1301,8 @@ function stagedByAttempt(
 ): boolean {
   const stagedAt = Date.parse(pending.stagedAt);
   const acceptedAt = Date.parse(attempt.acceptedAt);
-  return pending.identity.planKind === attempt.kind &&
+  return attempt.attempt !== null && pending.attempt === attempt.attempt &&
+    pending.identity.planKind === attempt.kind &&
     Number.isFinite(stagedAt) && Number.isFinite(acceptedAt) && stagedAt > acceptedAt;
 }
 
@@ -1299,7 +1331,7 @@ export function pendingPublicationRetry(
     validateReportPublicationIdentity(context, pending.identity);
     return pending;
   }
-  if (stopped === null || state.baseline?.head === context.headSha) return null;
+  if (stopped === null || publishedForComparison(state, context.headSha, context.baseSha)) return null;
   if (!stagedByAttempt(pending, stopped)) return null;
   try {
     validateReportPublicationIdentity(context, pending.identity);
@@ -1314,6 +1346,8 @@ export async function stageReviewPublication(input: {
   readonly identity: ReportAssemblyIdentity;
   readonly octokit: OctokitClient;
   readonly report: ReviewReport;
+  /** The review attempt staging it (its GitHub delivery id), when known. */
+  readonly attempt?: string | null;
 }): Promise<ReviewState> {
   const identity = validateReportPublicationIdentity(
     input.context,
@@ -1340,6 +1374,7 @@ export async function stageReviewPublication(input: {
       identity,
       report,
       stagedAt: new Date().toISOString(),
+      ...input.attempt ? { attempt: input.attempt } : {},
     },
     updatedAt: new Date().toISOString(),
   };
@@ -1607,7 +1642,7 @@ export async function concludeRunningChecks(input: {
   readonly concluded: number;
   readonly failed: readonly UnconcludedCheck[];
   /** This attempt's aggregate check, when it holds the checks. */
-  readonly aggregate?: { readonly externalId: string | null; readonly startedAt: string | null };
+  readonly aggregate?: StoppedAggregate;
 }> {
   const owner = await latestCheck(input.octokit, input.context);
   if (owner === undefined) return { holder: "none", concluded: 0, failed: [] };
@@ -1631,7 +1666,7 @@ export async function concludeRunningChecks(input: {
     holder: "this-attempt",
     concluded: axes.concluded + (aggregate === true ? 1 : 0),
     failed: [...axes.failed, ...typeof aggregate === "object" ? [aggregate] : []],
-    aggregate: { externalId: owner.external_id ?? null, startedAt: owner.started_at ?? null },
+    aggregate: { externalId: owner.external_id ?? null, startedAt: owner.started_at ?? null, attempt: input.attempt },
   };
 }
 
