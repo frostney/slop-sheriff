@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { fixtureAppId } from "./preload";
 import { Octokit } from "@octokit/rest";
 import { reviewBotLogin } from "../src/github/comment-identity";
 import {
@@ -92,7 +93,7 @@ function fakeGitHub() {
           const next = new URL(url.href);
           next.searchParams.set("page", String(page + 1));
           return Object.defineProperty(Response.json(
-            { total_count: visible.length, check_runs: visible.slice(page - 1, page) },
+            { total_count: visible.length, check_runs: visible.slice(page - 1, page).map((run) => ({ app: { id: fixtureAppId }, ...run })) },
             page < visible.length ? { headers: { link: `<${next.href}>; rel="next"` } } : {},
           ), "url", { value: url.href });
         }

@@ -1,6 +1,11 @@
 import type { Octokit } from "@octokit/rest";
 import { boundedText } from "./deterministic-presentation";
-import { concludeRunningChecks, settleFailedInitialReview, type UnconcludedCheck } from "./publication";
+import {
+  concludeRunningChecks,
+  reviewCheckNames,
+  settleFailedInitialReview,
+  type UnconcludedCheck,
+} from "./publication";
 
 /** What failed in a session, from Eve's `session.ended` event (see failedSessionEvent). */
 export interface FailedSessionEvent {
@@ -55,13 +60,23 @@ function detailString(details: unknown, key: "errorId" | "name"): string | undef
 }
 
 /**
- * What the failure comment says to do next: rerun the review, or nothing,
- * because another attempt is already running or a verdict was published.
+ * What the failure comment says to do next: rerun the review, publish the
+ * report it already staged, or nothing, because another attempt is already
+ * running, a verdict was published, the head moved or the pull request is a
+ * draft.
  */
-export type FailedSessionNextStep = "rerun" | "other-attempt-running" | "verdict-published" | "head-moved" | "draft";
+export type FailedSessionNextStep =
+  | "rerun"
+  | "publish-staged"
+  | "other-attempt-running"
+  | "verdict-published"
+  | "head-moved"
+  | "draft";
 
 const nextStepText: Readonly<Record<FailedSessionNextStep, (headSha: string | null) => string>> = {
   "rerun": () => "A collaborator with write access can comment `@slop-sheriff full review` to run the review again.",
+  "publish-staged": () =>
+    "This attempt validated and staged its report for this commit before it stopped, but did not publish it. A collaborator with write access can comment `@slop-sheriff continue` to publish it without running the review again.",
   "other-attempt-running": () => "Another review attempt is already running on this commit, so no rerun is needed.",
   "verdict-published": () => "A review verdict is already published on this commit, so no rerun is needed.",
   "draft": () => "The pull request is a draft, so no review can run until it is marked ready for review.",
@@ -143,11 +158,17 @@ export async function concludeFailedSession(input: {
     if (result.holder === "published") next = "verdict-published";
     // Only the attempt that held the checks may record its initial review as
     // failed; a replacement attempt keeps the review state it wrote.
-    const settled = await settleFailedInitialReview(octokit, context, result.holder === "this-attempt");
+    const settled = await settleFailedInitialReview(octokit, context, result.holder === "this-attempt", result.aggregate ?? null);
     initialReviewFailed = settled.markedFailed;
     if (settled.headMoved) next = "head-moved";
     else if (next === "rerun" && settled.verdictOnHead) next = "verdict-published";
     else if (next === "rerun" && settled.draft) next = "draft";
+    // The retry publishes only once this attempt's aggregate check reads as
+    // incomplete, so it is offered only when that check was concluded.
+    else if (next === "rerun" && settled.stagedReport && result.holder === "this-attempt" &&
+      !failed.some((check) => reviewCheckNames.some((name) => name === check.check))) {
+      next = "publish-staged";
+    }
   } catch (error) {
     console.error(JSON.stringify({
       event: "known-good-review.session_failure.checks_failed",

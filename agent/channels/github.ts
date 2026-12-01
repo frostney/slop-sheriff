@@ -31,6 +31,9 @@ import {
 import {
   parseActiveReviewExternalId,
   pendingPublicationRetry,
+  publishedForComparison,
+  reopenStagedAttempt,
+  reviewAttemptOf,
   publishFailClosedCheck,
   publishInProgressCheck,
   publishReview,
@@ -50,7 +53,7 @@ import {
   withFreshReviewSessions,
 } from "../../src/github/session-routing";
 import { concludeFailedSession, failedSessionEvent } from "../../src/github/session-failure";
-import { publishPendingReview } from "../lib/publish-review";
+import { publishPendingReview, StaleRetryError } from "../lib/publish-review";
 import { currentReviewReportState } from "../lib/review-report";
 
 const supportedActions = new Set([
@@ -179,7 +182,17 @@ async function fetchActiveReviewIdentity(
       baseSha,
       headSha,
     });
-    if (identity) return identity;
+    if (identity) {
+      // Concluded as incomplete: the attempt stopped without publishing. Only
+      // the newest aggregate can say so; an older one for this comparison, say
+      // after a retarget, is behind whatever review is newer.
+      const stopped = check === checks[0] && check.status === "completed" &&
+        check.conclusion === "action_required" && typeof check.started_at === "string"
+        ? { kind: identity.kind, acceptedAt: check.started_at, attempt: reviewAttemptOf(check.output?.text) }
+        : null;
+      // A newer review still running owns the checks, whatever the state holds.
+      return { identity, stopped, newestRunning: checks[0]?.status !== "completed" };
+    }
   }
   return null;
 }
@@ -257,6 +270,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
   if (!activeReview) {
     throw new Error("No current-head review identity was found");
   }
+  const { identity: activeIdentity, stopped: stoppedAttempt, newestRunning } = activeReview;
   const patchFingerprint = effectivePatchFingerprint(patchFiles);
   const failure = state.kind === "valid" ? state.state.failure : undefined;
   if (failure) {
@@ -267,14 +281,14 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
       failure.baseSha !== pullRequest.base.sha ||
       failure.headSha !== pullRequest.head.sha ||
       failure.patchFingerprint !== patchFingerprint ||
-      failure.planKind !== activeReview.kind
+      failure.planKind !== activeIdentity.kind
     ) {
       throw new Error("The failed review no longer matches the current head");
     }
   }
 
   const deltaDispatch =
-    activeReview.kind === "delta"
+    activeIdentity.kind === "delta"
       ? planDispatch({
           action: "synchronize",
           draft: pullRequest.draft,
@@ -290,11 +304,11 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
   }
 
   const plan =
-    activeReview.kind === "full"
+    activeIdentity.kind === "full"
       ? {
           kind: "full" as const,
           delaySeconds: 0 as const,
-          reason: activeReview.reason,
+          reason: activeIdentity.reason,
           supersedesActiveReview: true,
         }
       : { kind: "delta" as const, revalidatePriorFindings: true as const };
@@ -302,7 +316,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
   const reviewFiles = patchFiles
     .filter(
       (file) =>
-        activeReview.kind === "full" ||
+        activeIdentity.kind === "full" ||
         deltaDispatch?.changedFiles.includes(file.path),
     )
     .map((file) => ({ path: file.path, status: file.status }));
@@ -317,7 +331,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
   const selectedFindingIds =
     failure?.selectedFindingIds ??
     pendingIdentity?.selectedFindingIds ??
-    (activeReview.kind === "delta" && deltaDispatch?.priorReport
+    (activeIdentity.kind === "delta" && deltaDispatch?.priorReport
       ? findingsToRevalidate(
           deltaDispatch.priorReport.findings,
           new Set(deltaDispatch.changedFiles),
@@ -356,6 +370,8 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
     config,
     context: admittedContext,
     octokit: githubAdapter(context.installationId).octokit,
+    stoppedAttempt,
+    newestRunning,
     state,
   };
 }
@@ -607,7 +623,7 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
       const restored = await trustedReviewControlAuth(ctx);
       if (
         restored.state.kind === "valid" &&
-        restored.state.state.baseline?.head === restored.context.headSha &&
+        publishedForComparison(restored.state.state, restored.context.headSha, restored.context.baseSha) &&
         !restored.state.state.failure
       ) {
         await ctx.thread.post("The current-head review is already published.");
@@ -617,10 +633,20 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
         restored.state.kind === "valid"
           ? restored.state.state.failure
           : undefined;
-      if (failure?.failedStage === "publication") {
-        const pending = restored.state.kind === "valid"
-          ? pendingPublicationRetry(restored.state.state, restored.context)
-          : null;
+      // A failure at the publication stage, or an attempt that stopped with no
+      // failure envelope (`session.failed` alone) after staging its report,
+      // publishes the staged report and resumes nothing else.
+      const pending = restored.state.kind === "valid"
+        ? pendingPublicationRetry(restored.state.state, restored.context, restored.stoppedAttempt)
+        : null;
+      if ((pending || failure?.failedStage === "publication") && restored.newestRunning) {
+        // An older publication envelope must not publish over a live review.
+        await ctx.thread.post(
+          "A newer review is running on this pull request, so nothing was published from the earlier staged report.",
+        );
+        return null;
+      }
+      if (pending || failure?.failedStage === "publication") {
         const staged = pending
           ? null
           : currentReviewReportState(restored.auth);
@@ -631,18 +657,33 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
               context: restored.context,
               octokit: restored.octokit,
               ...(staged ? { staged } : {}),
+              ...(pending ? { admitted: { pending, failure: failure ?? null } } : {}),
             });
           } catch (error) {
             console.error("known-good-review publication retry failed", error);
-            try {
-              await publishFailClosedCheck({
-                context: restored.context,
-                message:
-                  "Publication retry failed. The validated report remains staged and no review work was rerun.",
-                octokit: restored.octokit,
-              });
+            if (error instanceof StaleRetryError) {
+              // Another attempt or failure owns the checks now, or they could
+              // not be rechecked; leave them be.
               await ctx.thread.post(
-                "Publication retry failed. The validated report remains staged for another model-free retry.",
+                "Nothing was published: the staged report, its failure or the review checks changed, or could not be rechecked, after this retry was accepted. The review checks were left as they are.",
+              );
+              return null;
+            }
+            try {
+              const message = "Publication retry failed. The validated report remains staged and no review work was rerun.";
+              // Keep the attempt's own aggregate incomplete under its marker,
+              // so the next `continue` still finds the staged report. It is
+              // left alone when it no longer belongs to that attempt: then the
+              // report may have published, or another review owns the checks.
+              const retryable = pending?.attempt !== undefined
+                ? await reopenStagedAttempt({
+                  attempt: pending.attempt, context: restored.context, message, octokit: restored.octokit,
+                })
+                : (await publishFailClosedCheck({ context: restored.context, message, octokit: restored.octokit }), true);
+              await ctx.thread.post(
+                retryable
+                  ? "Publication retry failed. The validated report remains staged for another model-free retry."
+                  : "Publication retry failed, and the review checks no longer belong to this staged report: it may have been published, or another review now owns them. The review checks were left as they are; see them for the current result.",
               );
             } catch (reportingError) {
               console.error(
