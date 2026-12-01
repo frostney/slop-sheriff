@@ -721,6 +721,12 @@ const channel = githubChannel({
   onPullRequest,
   onComment,
   events: {
+    // Replaces Eve's default turn checkout, which opens the sandbox to every
+    // host and attaches the installation token to every github.com request,
+    // and never resets that policy. The review checks out its exact revisions
+    // itself, under a policy scoped to this repository's git paths
+    // (`prepareReviewWorkspace`), so nothing here may touch the sandbox.
+    "turn.started": () => {},
     // Check Runs, the result summary, and inline finding threads are the
     // product surface. Suppress the ordinary model reply so one turn cannot
     // create a second review surface.

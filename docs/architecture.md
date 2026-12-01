@@ -298,7 +298,11 @@ lane checkpoints; token-limit failures remain ineligible.
 The Vercel/microsandbox backends allow only GitHub domains and deny private
 network ranges. Docker fallback is offline because it cannot broker per-domain
 credentials. GitHub checkout authentication stays in the firewall; no token is
-placed in the sandbox.
+placed in the sandbox. The GitHub channel replaces Eve's default turn checkout
+with a handler that does nothing, because that checkout opens the sandbox to
+every host and brokers the installation token for every github.com path. The
+review's own checkout brokers the token only for the pull request's
+repository, only while it fetches, and then restores the GitHub-only policy.
 
 Sandbox bootstrap aligns `/workspace` ownership with the user that Eve actually
 uses for commands, then verifies the result. The runtime revision key replaces

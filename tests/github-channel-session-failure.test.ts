@@ -13,6 +13,8 @@ import { reviewBotLogin } from "../src/github/comment-identity";
 import { decodeReviewState, encodeReviewState } from "../src/github/review-state";
 import * as chatAdapter from "../src/github/chat-adapter";
 import * as connectChannel from "../src/github/connect-channel";
+import { ContextContainer, contextStorage } from "./fixtures/eve-context";
+import { SandboxKey, SessionKey } from "../node_modules/eve/dist/src/context/keys.js";
 
 // Exercise the production channel module: only Vercel Connect credentials and
 // the installation Octokit are replaced, so the test fails if the channel stops
@@ -173,4 +175,36 @@ test("the registered channel handler concludes the failed attempt's checks from 
   expect(comments[0]).toContain("Error id: a24f285c");
   // The handler found the pull request from the channel state and recorded the failed initial review.
   expect(decodeReviewState(stateComments[0]?.body ?? "")).toMatchObject({ initialFullStatus: "failed" });
+});
+
+test("a coordinator turn leaves the review sandbox and its network policy untouched", async () => {
+  // Eve's default turn checkout opens the sandbox before anything else. The
+  // channel's own handler must never reach it: the review's scoped checkout
+  // is the only code that changes the sandbox's network policy.
+  const sandboxRequests: string[] = [];
+  const context = new ContextContainer();
+  context.set(SessionKey, { sessionId: "wrun_turn", auth: null, turn: null, parent: undefined } as never);
+  context.set(SandboxKey, {
+    get: async () => {
+      sandboxRequests.push("get");
+      return null;
+    },
+  } as never);
+  const handler = adapter["turn.started"];
+  expect(typeof handler).toBe("function");
+  const state = {
+    baseRef: "main", baseSha: "base", checkoutPath: null, conversationKind: "pull_request",
+    defaultBranch: "main", headRef: "feature", headSha: "accepted", installationId: 1, issueNumber: 7,
+    owner: "acme", pullRequestNumber: 7, repo: "widget", repositoryId: 99,
+    reviewCommentId: null, reviewThreadRootCommentId: null, triggeringCommentId: null,
+    triggeringUserLogin: "maintainer",
+  };
+  await contextStorage.run(context, async () => {
+    await (handler as (data: unknown, context: unknown) => Promise<void> | void)(
+      { turnId: "turn_1" },
+      adapter.createAdapterContext({ state, ctx: undefined, session: undefined }),
+    );
+  });
+  expect(sandboxRequests).toEqual([]);
+  expect(state.checkoutPath).toBeNull();
 });
