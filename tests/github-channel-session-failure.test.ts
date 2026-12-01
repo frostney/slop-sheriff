@@ -1,6 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { Octokit } from "@octokit/rest";
-import { defaultGitHubAuth, type GitHubInboundContext } from "eve/channels/github";
+import { defaultGitHubAuth, githubChannel, type GitHubInboundContext } from "eve/channels/github";
 import { axisCheckName, checkName } from "../src/github/publication";
 import { reviewAxes } from "../src/review/axes";
 import {
@@ -178,14 +178,11 @@ test("the registered channel handler concludes the failed attempt's checks from 
   expect(decodeReviewState(stateComments[0]?.body ?? "")).toMatchObject({ initialFullStatus: "failed" });
 });
 
-test("a coordinator turn leaves the review sandbox and its network policy untouched", async () => {
-  // Eve's default turn checkout sets a policy that allows every host and
-  // brokers the installation token for github.com, then checks out the head.
-  // The channel's own handler must never reach the sandbox: the review's
-  // scoped checkout is the only code that changes its network policy.
-  const sandboxCalls: unknown[][] = [];
+/** A sandbox that records every call a channel event makes on it. */
+function recordingTurnContext() {
+  const calls: unknown[][] = [];
   const record = (name: string, result?: unknown) => async (...args: unknown[]) => {
-    sandboxCalls.push([name, ...args]);
+    calls.push([name, ...args]);
     return result;
   };
   const sandbox = {
@@ -194,7 +191,7 @@ test("a coordinator turn leaves the review sandbox and its network policy untouc
     readFile: record("readFile"),
     readTextFile: record("readTextFile"),
     removePath: record("removePath"),
-    resolvePath: (path: string) => `/workspace/${path}`,
+    resolvePath: (path: string) => (path.startsWith("/") ? path : path === "." ? "/workspace" : `/workspace/${path}`),
     run: record("run", { exitCode: 0, stdout: "", stderr: "" }),
     setNetworkPolicy: record("setNetworkPolicy"),
     spawn: record("spawn"),
@@ -204,21 +201,46 @@ test("a coordinator turn leaves the review sandbox and its network policy untouc
   const context = new ContextContainer();
   context.set(SessionKey, { sessionId: "wrun_turn", auth: null, turn: null, parent: undefined } as never);
   context.set(SandboxKey, { get: async () => sandbox, stop: async () => {} } as never);
-  const handler = adapter["turn.started"];
-  expect(typeof handler).toBe("function");
   const state = {
-    baseRef: "main", baseSha: "b".repeat(40), checkoutPath: null, conversationKind: "pull_request",
+    baseRef: "main", baseSha: "b".repeat(40), checkoutPath: null as string | null, conversationKind: "pull_request",
     defaultBranch: "main", headRef: "feature", headSha: "a".repeat(40), installationId: 1, issueNumber: 7,
     owner: "acme", pullRequestNumber: 7, repo: "widget", repositoryId: 99,
     reviewCommentId: null, reviewThreadRootCommentId: null, triggeringCommentId: null,
     triggeringUserLogin: "maintainer",
   };
-  await contextStorage.run(context, async () => {
-    await (handler as (data: unknown, context: unknown) => Promise<void> | void)(
-      { turnId: "turn_1" },
-      adapter.createAdapterContext({ state, ctx: undefined, session: undefined }),
-    );
-  });
-  expect(sandboxCalls).toEqual([]);
-  expect(state.checkoutPath).toBeNull();
+  async function startTurn(target: Adapter): Promise<void> {
+    const handler = target["turn.started"];
+    expect(typeof handler).toBe("function");
+    await contextStorage.run(context, async () => {
+      await (handler as (data: unknown, context: unknown) => Promise<void> | void)(
+        { turnId: "turn_1" },
+        target.createAdapterContext({ state, ctx: undefined, session: undefined }),
+      );
+    });
+  }
+  return { calls, state, startTurn };
+}
+
+test("Eve's default turn checkout opens the sandbox to every host, which the channel must replace", async () => {
+  // A canary for upgrades: the override below protects the sandbox only while
+  // Eve's checkout runs from `turn.started`. If Eve moves it, this fails.
+  const turn = recordingTurnContext();
+  const plain = githubChannel({
+    credentials: { installationToken: async () => "installation-token", webhookVerifier: async () => true },
+    progress: { reactions: false },
+  }) as unknown as { readonly adapter: Adapter };
+  await turn.startTurn(plain.adapter);
+  expect(turn.calls.filter(([name]) => name === "setNetworkPolicy")).toEqual([["setNetworkPolicy", expect.objectContaining({
+    allow: expect.objectContaining({ "*": [] }),
+  })]]);
+  expect(turn.state.checkoutPath).toBe("/workspace");
+});
+
+test("a coordinator turn leaves the review sandbox and its network policy untouched", async () => {
+  // The channel's own handler must never reach the sandbox: the review's
+  // scoped checkout is the only code that changes its network policy.
+  const turn = recordingTurnContext();
+  await turn.startTurn(adapter);
+  expect(turn.calls).toEqual([]);
+  expect(turn.state.checkoutPath).toBeNull();
 });
