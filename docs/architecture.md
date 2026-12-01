@@ -314,10 +314,13 @@ Gateway answered with routing metadata logs `outcome: "succeeded"`: the requeste
 model, the final provider, and every model and provider attempt with its
 status code and success, each of which may be null when the Gateway leaves
 it out. A call whose response carries no routing metadata logs no success
-record. A failed call logs `outcome: "failed"` with the error class, the HTTP
-status of the Gateway's response when there was one, and the generation id
-when the Gateway returned one; a connection failure or client timeout has
-neither. That covers a request the Gateway rejected, which includes, but is
+record. A failed call logs `outcome: "failed"` with the error class, plus
+only what that error carries: the HTTP status of the Gateway's response and
+the generation id the Gateway returned with it. A connection failure or client
+timeout has neither, and neither has a stream that failed through an error
+part or an end without a finish part, even after a 200 response or when a
+later finish part names a generation; the record is logged when the failure
+arrives. That covers a request the Gateway rejected, which includes, but is
 not only, every model in the chain failing, and a stream that failed after
 it opened: an error part, a rejected read or an end without a finish part.
 The failed record does not say which of these it was beyond its error class.
