@@ -41,13 +41,21 @@ export async function publishPendingReview(input: {
 }) {
   let pending: NonNullable<ReviewState["pendingPublication"]> | ReportAssemblyState;
   if (input.admitted) {
-    const state = await readLatestReviewState(input.octokit, input.context);
+    const attempt = input.admitted.pending.attempt;
+    let state: ReviewState | null;
+    let owner: string | null = null;
+    try {
+      state = await readLatestReviewState(input.octokit, input.context);
+      if (attempt !== undefined) owner = await reviewCheckOwner(input.octokit, input.context);
+    } catch (error) {
+      // Without the recheck the retry cannot tell whose checks they are.
+      throw new StaleRetryError("The retry could not recheck its admitted report", { cause: error });
+    }
     if (JSON.stringify(state?.pendingPublication ?? null) !== JSON.stringify(input.admitted.pending) ||
       JSON.stringify(state?.failure ?? null) !== JSON.stringify(input.admitted.failure)) {
       throw new StaleRetryError("The staged report or its failure changed after the retry admitted it");
     }
-    const attempt = input.admitted.pending.attempt;
-    if (attempt !== undefined && await reviewCheckOwner(input.octokit, input.context) !== attempt) {
+    if (attempt !== undefined && owner !== attempt) {
       throw new StaleRetryError("Another review attempt took over the checks after the retry admitted its report");
     }
     pending = input.admitted.pending;

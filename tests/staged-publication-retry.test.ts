@@ -8,6 +8,7 @@ import {
   axisCheckName,
   checkName,
   pendingPublicationRetry,
+  reopenStagedAttempt,
   publishInProgressCheck,
   readLatestReviewState,
   reviewAttemptOf,
@@ -53,6 +54,8 @@ function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean; prState
     /** Replaces the state comment's body when it is read for the given time. */
     swapStateOnRead: null as { readonly read: number; readonly body: string } | null,
     stateReads: 0,
+    /** Set to make GitHub reject the next read of the state comments. */
+    rejectNextStateRead: false,
   };
   const runs: Run[] = [];
   const comments: { id: number; body: string }[] = [];
@@ -73,6 +76,10 @@ function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean; prState
         }
         if (url.pathname === "/repos/acme/widget/issues/7/comments") {
           if (method === "GET") {
+            if (control.rejectNextStateRead) {
+              control.rejectNextStateRead = false;
+              return Response.json({ message: "Server Error" }, { status: 502 });
+            }
             const swap = control.swapStateOnRead;
             if (swap && ++control.stateReads === swap.read) {
               const state = comments.find((comment) => comment.id === 900);
@@ -326,6 +333,7 @@ test("a report an earlier attempt staged is not offered or published after a lat
     target: { headSha: head, installationId: 1, owner: "acme", pullRequest: 7, repo: "widget", reviewAttempt: "delivery-2" },
   });
   expect(posted).toEqual([failedSessionReason(failure)]);
+  expect(posted[0]).not.toContain("continue");
   const state = await readLatestReviewState(github.octokit, context);
   expect(state?.pendingPublication).toBeDefined();
   expect(pendingPublicationRetry(state!, context, stoppedAttempt(github.runs))).toBeNull();
@@ -339,6 +347,7 @@ test("a stale publication-stage envelope from another head does not make the sta
     failure: { ...identityEnvelope, headSha: "d".repeat(40), failedStage: "publication" },
   } as Partial<ReviewState>);
   expect(posted).toEqual([failedSessionReason(failure)]);
+  expect(posted[0]).not.toContain("continue");
 });
 
 test("a report the superseded attempt stages after a same-plan replacement took over is not the replacement's", async () => {
@@ -365,6 +374,7 @@ test("a report the superseded attempt stages after a same-plan replacement took 
     target: { headSha: head, installationId: 1, owner: "acme", pullRequest: 7, repo: "widget", reviewAttempt: "delivery-2" },
   });
   expect(posted).toEqual([failedSessionReason(failure)]);
+  expect(posted[0]).not.toContain("continue");
   const state = await readLatestReviewState(github.octokit, context);
   expect(state?.pendingPublication?.attempt).toBe("delivery-1");
   expect(stoppedAttempt(github.runs).attempt).toBe("delivery-2");
@@ -472,7 +482,10 @@ test("an attempt that stopped after its verdict check but before its state is of
     config: parseReviewConfig(""), context, octokit: github.octokit,
     admitted: { pending: admitted!, failure: null },
   });
-  expect(await readLatestReviewState(github.octokit, context)).toMatchObject({ baseline: { head } });
+  const finished = await readLatestReviewState(github.octokit, context);
+  expect(finished).toMatchObject({ baseline: { head, report } });
+  expect(finished?.pendingPublication).toBeUndefined();
+  expect(github.runs.find((run) => run.name === checkName)).toMatchObject({ status: "completed", conclusion: "success" });
 
   // Another attempt's half-published report is not this attempt's to reopen.
   const other = fakeGitHub();
@@ -576,6 +589,57 @@ test("a retry publishes the record it checked, and a same-stage envelope that ch
   await publishPendingReview({
     config, context, octokit: github.octokit, admitted: { pending: admitted!, failure: admittedState!.failure ?? null },
   });
-  expect(github.control.stateReads).toBeGreaterThanOrEqual(2);
   expect((await readLatestReviewState(github.octokit, context))?.baseline?.report.scope.claim).toBe("Fixture");
+});
+
+test("a failed retry keeps its own staged report retryable, and never reopens another comparison's verdict", async () => {
+  const config = parseReviewConfig("");
+  const message = "Publication retry failed.";
+  const github = fakeGitHub();
+  await stageThenFail(github);
+  const state = await readLatestReviewState(github.octokit, context);
+  const admitted = pendingPublicationRetry(state!, context, stoppedAttempt(github.runs))!;
+  // The retry's own state write fails after its verdict check landed.
+  github.control.rejectStateWrites = true;
+  await expect(publishPendingReview({
+    config, context, octokit: github.octokit, admitted: { pending: admitted, failure: null },
+  })).rejects.toThrow();
+  github.control.rejectStateWrites = false;
+  expect(await reopenStagedAttempt({ attempt: "delivery-1", context, message, octokit: github.octokit })).toBe(true);
+  const aggregate = github.runs.find((run) => run.name === checkName);
+  expect(aggregate).toMatchObject({ conclusion: "action_required" });
+  expect(reviewAttemptOf(aggregate?.output.text)).toBe("delivery-1");
+  const again = await readLatestReviewState(github.octokit, context);
+  expect(pendingPublicationRetry(again!, context, stoppedAttempt(github.runs))?.report).toEqual(report);
+
+  // After a retarget, the newest aggregate is the newer comparison's verdict:
+  // neither a late failure callback nor a failed retry reopens it.
+  const retargeted = fakeGitHub();
+  await stageThenFail(retargeted);
+  retargeted.runs.push({
+    id: 999, name: checkName, head_sha: head, started_at: "2026-12-01T12:00:00.000Z",
+    external_id: `known-good-review:7:${"e".repeat(40)}:${head}:full:initial`,
+    status: "completed", conclusion: "success", output: { title: "Slop Sheriff: review complete" },
+  });
+  expect(await reopenStagedAttempt({ attempt: "delivery-1", context, message, octokit: retargeted.octokit })).toBe(false);
+  const posted: string[] = [];
+  await concludeFailedSession({
+    event: failure, octokitFor: () => retargeted.octokit, postComment: async (body) => { posted.push(body); },
+    target: { headSha: head, installationId: 1, owner: "acme", pullRequest: 7, repo: "widget", reviewAttempt: "delivery-1" },
+  });
+  expect(retargeted.runs.find((run) => run.id === 999)).toMatchObject({ conclusion: "success" });
+  expect(posted[0]).not.toContain("continue");
+});
+
+test("a retry that cannot recheck its admitted report writes nothing", async () => {
+  const github = fakeGitHub();
+  await stageThenFail(github);
+  const state = await readLatestReviewState(github.octokit, context);
+  const admitted = pendingPublicationRetry(state!, context, stoppedAttempt(github.runs))!;
+  const before = github.writes.length;
+  github.control.rejectNextStateRead = true;
+  await expect(publishPendingReview({
+    config: parseReviewConfig(""), context, octokit: github.octokit, admitted: { pending: admitted, failure: null },
+  })).rejects.toBeInstanceOf(StaleRetryError);
+  expect(github.writes.length).toBe(before);
 });

@@ -388,6 +388,29 @@ test("`@slop-sheriff continue` leaves a staged report to the review that is stil
   }
 });
 
+test("an older publication envelope does not let `@slop-sheriff continue` publish over a running review", async () => {
+  // A publication-stage failure left its envelope; a newer review is running on the same comparison.
+  stageOnPullRequestEight("running");
+  const stateComment = eight.comments.find((comment) => comment.id === 8500)!;
+  const state = decodeReviewState(stateComment.body)!;
+  stateComment.body = encodeReviewState({
+    ...state,
+    failure: {
+      schemaVersion: 1, executionRevision: "review-recovery-v1",
+      baseSha: eight.base, headSha: eight.head, patchFingerprint: effectivePatchFingerprint([]), planKind: "full",
+      activeAxes: [...reviewAxes], selectedFindingIds: [], completedAxes: [...reviewAxes],
+      errorClass: "GITHUB_PUBLICATION_FAILED", retryEligible: true, failedStage: "publication",
+      run: { sessionId: "session-8", turnId: "turn-8" },
+    },
+  } as Parameters<typeof encodeReviewState>[0]);
+  const before = structuredClone(eight.runs);
+  const sends = await commentOnPullRequestEight("@slop-sheriff continue");
+  expect(sends).toEqual([]);
+  expect(eight.writes).toEqual(["POST /repos/acme/widget/issues/8/comments"]);
+  expect(eight.comments.at(-1)?.body).toContain("A newer review is running");
+  expect(eight.runs).toEqual(before);
+});
+
 test("`@slop-sheriff continue` admitted before another attempt took over writes nothing and says so", async () => {
   stageOnPullRequestEight("stopped");
   eight.takeover = true;

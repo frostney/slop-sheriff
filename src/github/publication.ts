@@ -1661,7 +1661,7 @@ export async function concludeRunningChecks(input: {
     // is still this attempt's and no baseline covers it: reopen the aggregate
     // as incomplete under this attempt, so the publication-only retry can
     // finish the write.
-    if (input.attempt === null || !await stoppedMidPublication(input.octokit, input.context, input.attempt)) {
+    if (input.attempt === null || !await stoppedMidPublication(input.octokit, input.context, input.attempt, owner)) {
       return { holder: "published", concluded: 0, failed: [] };
     }
     const reopened = await concludeRunningAggregateCheck({
@@ -1698,17 +1698,44 @@ export async function concludeRunningChecks(input: {
 /**
  * Whether this attempt stopped between publishing its verdict check and saving
  * the review state: the state still holds the report it staged for this head,
- * and no baseline covers that comparison.
+ * no baseline covers that comparison, and the newest aggregate is that
+ * comparison's, not a newer one's after a retarget.
  */
 async function stoppedMidPublication(
   octokit: OctokitClient,
   context: CheckTarget,
   attempt: string,
+  owner: { readonly external_id?: string | null },
 ): Promise<boolean> {
   const state = await readLatestReviewState(octokit, context);
   const pending = state?.pendingPublication;
   return pending !== undefined && pending.attempt === attempt && pending.identity.headSha === context.headSha &&
-    !publishedForComparison(state, context.headSha, pending.identity.baseSha);
+    !publishedForComparison(state, context.headSha, pending.identity.baseSha) &&
+    parseActiveReviewExternalId(owner.external_id, {
+      baseSha: pending.identity.baseSha, headSha: context.headSha, pullRequest: context.pullRequest,
+    }) !== null;
+}
+
+/**
+ * After a publication-only retry fails, keeps the staged report retryable:
+ * when this attempt's own aggregate was left completed (its verdict, or its
+ * incomplete result) and the report is still staged with no baseline, the
+ * aggregate reads as incomplete under this attempt again. A running aggregate,
+ * another attempt's, or another comparison's is left alone.
+ */
+export async function reopenStagedAttempt(input: {
+  readonly attempt: string;
+  readonly context: CheckTarget;
+  readonly message: string;
+  readonly octokit: OctokitClient;
+}): Promise<boolean> {
+  const owner = await latestCheck(input.octokit, input.context);
+  if (owner === undefined || owner.status !== "completed") return false;
+  const marker = reviewAttemptOf(owner.output?.text);
+  if (marker !== null && marker !== input.attempt) return false;
+  if (!await stoppedMidPublication(input.octokit, input.context, input.attempt, owner)) return false;
+  await concludeRunningAggregateCheck({ ...input, existing: owner });
+  return true;
 }
 
 async function concludeRunningAggregateCheck(input: {
