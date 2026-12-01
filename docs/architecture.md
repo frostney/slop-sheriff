@@ -320,9 +320,11 @@ response. That covers a request the Gateway rejected, which includes, but is
 not only, every model in the chain failing, and a stream that failed after
 it opened: an error part, a rejected read or an end without a finish part.
 The failed record does not say which of these it was beyond its error class.
-A failure after the caller aborted, and a stream the caller cancelled, log
-nothing; a finish that arrives after an abort is still logged, because the
-Gateway served that call. Provider error text is never logged.
+A rejected read or an end without a finish part after the caller aborted is
+the abort's doing and logs nothing, as does a stream the caller cancelled. An
+error part is the Gateway's own report and is logged even after an abort, and
+so is a finish part, because the Gateway served that call. Provider error text
+is never logged.
 A routing record joins its `model.completed` record only through a non-null
 `generationId` both carry. Where they disagree on `fallbackUsed`, use the
 routing record's. It is false when the first model the Gateway tried

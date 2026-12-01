@@ -243,10 +243,9 @@ describe("Gateway routing log", () => {
     }]);
   });
 
-  test("logs no failure that arrives after the caller aborted an open stream", async () => {
+  test("logs no rejected read or early end that follows the caller's abort of an open stream", async () => {
     const endings: ((controller: ReadableStreamDefaultController<StreamPart>) => void)[] = [
       controller => controller.close(),
-      controller => { controller.enqueue({ type: "error", error: { type: "overloaded_error" } }); controller.close(); },
       controller => controller.error(new DOMException("The operation was aborted.", "AbortError")),
     ];
     for (const end of endings) {
@@ -278,16 +277,22 @@ describe("Gateway routing log", () => {
     expect(logged).toEqual([]);
   });
 
-  test("logs a finish that follows an error part after an abort", async () => {
-    const { controller, open } = drivenStream();
-    const abort = new AbortController();
-    const reader = await open(abort.signal);
-    abort.abort();
-    controller.enqueue({ type: "error", error: { type: "overloaded_error" } });
-    controller.enqueue(finishPart(recorded.direct));
-    controller.close();
-    expect(await drain(reader)).toBeNull();
-    expect(logged).toMatchObject([{ outcome: "succeeded", servedModel: "openai/gpt-6.2-sol" }]);
+  test("logs the Gateway's own error part once, with or without an abort before it", async () => {
+    for (const aborted of [false, true]) {
+      logged = [];
+      const { controller, open } = drivenStream();
+      const abort = new AbortController();
+      const reader = await open(abort.signal);
+      if (aborted) abort.abort();
+      controller.enqueue({ type: "error", error: { type: "overloaded_error" } });
+      controller.enqueue(finishPart(recorded.direct));
+      controller.close();
+      expect(await drain(reader)).toBeNull();
+      expect(logged).toEqual([{
+        event: "known-good-review.model.routing", generationId: null, requestedModel: "openai/gpt-6.2-sol",
+        outcome: "failed", error: "unknown", statusCode: null,
+      }]);
+    }
   });
 
   test("logs a finish that arrives after an abort, because the Gateway served the call", async () => {

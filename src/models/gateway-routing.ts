@@ -107,7 +107,9 @@ export function gatewayRoutingRecord(
 // missing, whether it fell back is unknown.
 function fallbackUsed(first: GatewayRoutingAttempt | undefined, servedModel: string | null): boolean | null {
   if (first?.success === true) return false;
-  if (first?.success === false) return servedModel === null ? null : true;
+  // This record comes from a successful response, so a failed first model
+  // means a later one served the call.
+  if (first?.success === false) return true;
   if (first?.model == null || servedModel === null) return null;
   return servedModel !== first.model;
 }
@@ -157,17 +159,22 @@ export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
       .catch((error: unknown) => rethrowLogged(model.modelId, error, params.abortSignal));
     // A stream can also fail after it opened: as an error part, by ending
     // without a finish part, or by rejecting a read. Each request logs at most
-    // one record; an SDK retry is a new request. A failure after the caller aborted, and a stream the caller
-    // cancelled, log nothing. A finish part is logged even after an abort,
-    // because the Gateway did serve that call.
+    // one record; an SDK retry is a new request. A stream the caller cancelled
+    // logs nothing. A finish part is logged even after an abort, because the
+    // Gateway did serve that call.
     const reader = stream.getReader();
     let settled = false;
-    // A failure after an abort is the abort's doing: log nothing, and leave
-    // the stream unsettled so a finish that still arrives is logged.
     const fail = (error: unknown) => {
-      if (settled || params.abortSignal?.aborted === true) return;
+      if (settled) return;
       settled = true;
       logFailure(model.modelId, error);
+    };
+    // @ai-sdk/gateway passes the Gateway's own error parts through, while an
+    // abort reaches this reader as a rejected read. So a rejected read or an
+    // early end after an abort is the abort's doing: log nothing for it, and
+    // leave the stream unsettled so a finish that still arrives is logged.
+    const failUnlessAborted = (error: unknown) => {
+      if (params.abortSignal?.aborted !== true) fail(error);
     };
     return {
       ...rest,
@@ -179,11 +186,11 @@ export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
           try {
             next = await reader.read();
           } catch (error) {
-            fail(error);
+            failUnlessAborted(error);
             throw error;
           }
           if (next.done) {
-            fail(new StreamEndedWithoutFinishError());
+            failUnlessAborted(new StreamEndedWithoutFinishError());
             controller.close();
             return;
           }
