@@ -244,7 +244,9 @@ review is submitted. That state is bound to the exact trusted review identity
 and coexists with the last successful baseline. A publication failure therefore
 leaves the prior baseline intact and gives `@known-good-review continue` one
 application-only operation: reload the staged report and retry GitHub. It does
-not start an Eve coordinator turn, lane, or revalidation worker.
+not start an Eve coordinator turn, lane, or revalidation worker. Publication
+turns the attempt's axis Checks that were concluded as incomplete into the
+published result, since the staged report is what those axes completed.
 
 Every successful publication also updates one visible PR summary containing the
 result and a hidden canonical state schema v2 artifact, baseline head,
@@ -290,7 +292,27 @@ no advice. If the pull request is still on that head with no baseline or
 pending publication, it records the initial review as failed, creating the
 review state when the pull request has no state comment at all; a state
 comment that does not decode is left for recovery. It does not record a
-failure envelope, so its comment offers no continuation. The comment asks for
+failure envelope. When the attempt had itself staged its validated report for
+that head on the current base (the report records the attempt that staged it,
+which must be the one the aggregate check names), no verdict covers that
+comparison, no other stage's or review's envelope is recorded, the pull
+request is open, and the handler concluded the attempt's aggregate check, the
+comment offers `@slop-sheriff continue`. That publishes the staged report while
+the pull request's newest aggregate check reads as incomplete and names that
+attempt; a running review, or one completing its own publication, is left to
+publish it. The retry accepts such a report only when it matches the trusted
+review, effective patch included, and resumes no other stage. While a newer
+review's aggregate is running, `continue` publishes nothing, even under a
+publication-stage envelope. The retry stops before writing, and only replies,
+if the stored report, its failure envelope or the aggregate's owner changed
+after it admitted the report, or if it cannot reread them; it then publishes
+exactly the record it checked. A takeover after that check is the race #57
+covers. When the attempt stopped after publication updated its verdict check
+but before the review state was saved, the handler reopens that aggregate as
+incomplete under the attempt, if it is still that comparison's, so the same
+retry finishes the write; a retry whose own write fails does the same. Publication replaces an axis check left incomplete only
+for an axis the report covers; a skipped axis gets a check of its own.
+Otherwise the comment asks for
 a manual full review only when the handler found no other attempt running, no
 verdict published for that head on the current base, the pull request still
 on that head and not a draft; when the pull request has moved, it names the
