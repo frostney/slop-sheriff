@@ -1,4 +1,4 @@
-import { getConnectorMetadata } from "@vercel/connect";
+import { ConnectError, getConnectorMetadata } from "@vercel/connect";
 import { githubConnector } from "./chat-adapter";
 
 /**
@@ -8,32 +8,40 @@ import { githubConnector } from "./chat-adapter";
  * only when its `app.id` is this one. The id, unlike the App's slug, survives
  * a rename: the connector still reports the slug the App was created with.
  */
-export function reviewAppIdFrom(vendor: Readonly<Record<string, unknown>>): number {
+export function reviewAppIdFrom(vendor: Readonly<Record<string, unknown>>): number | null {
   const raw = vendor.appId;
   const id = typeof raw === "string" && /^[1-9]\d*$/.test(raw) ? Number(raw) : raw;
-  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
-    throw new Error("The GitHub connector did not report its App id");
-  }
-  return id;
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-let resolved: Promise<number> | null = null;
+let resolved: Promise<number | null> | null = null;
 
 /**
- * This deployment's App id, resolved once. When the connector cannot be read,
- * it is `null`, logged, and looked up again next time: the lookup then counts
- * every same-named run, as it did before, rather than stop the review.
+ * This deployment's App id, or `null` when it is unknown. The lookup then
+ * counts every same-named run, as it did before, rather than stop the review.
+ * Connector metadata without an App id will not change while the process
+ * runs, so that answer is kept and logged once; a failed read is logged and
+ * tried again next time.
  */
 export async function reviewAppId(): Promise<number | null> {
-  resolved ??= getConnectorMetadata(githubConnector).then((metadata) => reviewAppIdFrom(metadata.vendor));
+  resolved ??= getConnectorMetadata(githubConnector).then((metadata) => {
+    const id = reviewAppIdFrom(metadata.vendor);
+    if (id === null) logUnavailable({ reason: "missing-app-id" });
+    return id;
+  });
   try {
     return await resolved;
   } catch (error) {
     resolved = null;
-    console.warn(JSON.stringify({
-      event: "known-good-review.app_identity.unavailable",
+    logUnavailable({
+      reason: "connector-unreadable",
       error: error instanceof Error ? error.name : "unknown",
-    }));
+      ...error instanceof ConnectError ? { status: error.status ?? null, code: error.code ?? null } : {},
+    });
     return null;
   }
+}
+
+function logUnavailable(detail: Readonly<Record<string, unknown>>): void {
+  console.warn(JSON.stringify({ event: "known-good-review.app_identity.unavailable", ...detail }));
 }
