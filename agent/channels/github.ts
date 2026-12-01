@@ -174,11 +174,22 @@ async function fetchActiveReviewIdentity(
   baseSha: string,
   headSha: string,
 ) {
-  const responses = await Promise.all(reviewCheckNames.map((name) => ctx.github.request({
-    method: "GET",
-    path: `/repos/${ctx.repository.owner}/${ctx.repository.name}/commits/${headSha}/check-runs?check_name=${name}&filter=latest&per_page=100`,
-  })));
-  const checks = responses.flatMap((response) => checkRunsSchema.parse(response.body).check_runs)
+  // `filter=all`: on a head another pull request shares, a newer completion of
+  // its run would hide this pull request's completed run from `latest`.
+  const listed = await Promise.all(reviewCheckNames.map(async (name) => {
+    const runs: z.infer<typeof checkRunsSchema>["check_runs"] = [];
+    for (let page = 1; page <= 20; page += 1) {
+      const response = await ctx.github.request({
+        method: "GET",
+        path: `/repos/${ctx.repository.owner}/${ctx.repository.name}/commits/${headSha}/check-runs?check_name=${name}&filter=all&per_page=100&page=${page}`,
+      });
+      const { check_runs } = checkRunsSchema.parse(response.body);
+      runs.push(...check_runs);
+      if (check_runs.length < 100) return runs;
+    }
+    throw new Error(`GitHub listed more than 2,000 ${name} check runs on one head`);
+  }));
+  const checks = listed.flat()
     .filter((check) => reviewCheckNames.some((name) => name === check.name))
     .sort((left, right) => right.id - left.id);
   for (const check of checks) {

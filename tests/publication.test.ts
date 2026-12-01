@@ -30,7 +30,7 @@ test.each([false, true])("failed review check never claims completion (existing 
   const writes: unknown[] = [];
   const octokit = new Octokit({ request: { fetch: async (_resource: Request | string | URL, init?: RequestInit) => {
     if ((init?.method ?? "GET") === "GET") {
-      return json({ check_runs: existing ? [{ id: 123, name: "known-good-review", status: "in_progress" }] : [] });
+      return json({ check_runs: existing ? [{ id: 123, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial" }] : [] });
     }
     writes.push(JSON.parse(String(init?.body)));
     return json({ id: 123, html_url: "https://github.com/acme/widget/runs/123" });
@@ -572,6 +572,7 @@ describe("GitHub publication lifecycle", () => {
               check_runs: [
                 {
                   conclusion: "failure",
+                  external_id: "known-good-review:7:head",
                   id: 91,
                   name: "known-good-review",
                   status: "completed",
@@ -633,7 +634,7 @@ describe("GitHub publication lifecycle", () => {
           if (method === "GET" && url.pathname.endsWith("/check-runs")) {
             return json({
               check_runs: checkExists
-                ? [{ id: 91, name: "known-good-review", status: "in_progress" }]
+                ? [{ id: 91, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial" }]
                 : [],
               total_count: checkExists ? 1 : 0,
             });

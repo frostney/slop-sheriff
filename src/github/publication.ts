@@ -288,25 +288,49 @@ async function reviewWasSubmitted(
   return false;
 }
 
-type CheckTarget = Pick<TrustedGitHubContext, "headSha" | "owner" | "repo">;
+type CheckTarget = Pick<TrustedGitHubContext, "headSha" | "owner" | "pullRequest" | "repo">;
 
+/**
+ * The pull request a review check run belongs to. Every external id this app
+ * writes, current and legacy, names it as its second `:`-separated field.
+ */
+export function checkRunPullRequest(externalId: string | null | undefined): number | null {
+  const field = externalId?.split(":")[1];
+  return field !== undefined && /^[1-9]\d*$/.test(field) ? Number(field) : null;
+}
+
+/**
+ * The newest review check run with this name that belongs to the pull
+ * request. Check runs live on a commit, and pull requests can share a head
+ * commit, so a run is only this pull request's when its external id names it.
+ * `filter=all` also lists completed runs that a newer completion on the same
+ * commit, such as another pull request's, would otherwise hide.
+ */
 async function latestCheck(
   octokit: OctokitClient,
   context: CheckTarget,
   name = checkName,
 ) {
-  const names = [name, name.replace(/^slop-sheriff(?= \/|$)/, legacyCheckName)];
-  const listed = await Promise.all([...new Set(names)].map((check_name) =>
-    octokit.rest.checks.listForRef({
-      owner: context.owner,
-      repo: context.repo,
-      ref: context.headSha,
-      check_name,
-      per_page: 100,
-    }),
-  ));
-  return listed.flatMap((page) => page.data.check_runs)
-    .filter((check) => names.includes(check.name))
+  const names = [...new Set([name, name.replace(/^slop-sheriff(?= \/|$)/, legacyCheckName)])];
+  const listed = await Promise.all(names.map(async (check_name) => {
+    const runs = [];
+    for (let page = 1; ; page += 1) {
+      const { data } = await octokit.rest.checks.listForRef({
+        owner: context.owner,
+        repo: context.repo,
+        ref: context.headSha,
+        check_name,
+        filter: "all",
+        per_page: 100,
+        page,
+      });
+      runs.push(...data.check_runs);
+      if (data.check_runs.length < 100) return runs;
+    }
+  }));
+  return listed.flat()
+    .filter((check) =>
+      names.includes(check.name) && checkRunPullRequest(check.external_id) === context.pullRequest)
     .sort((left, right) => right.id - left.id)[0];
 }
 

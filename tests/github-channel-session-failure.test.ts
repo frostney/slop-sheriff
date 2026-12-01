@@ -21,6 +21,7 @@ import * as connectChannel from "../src/github/connect-channel";
 interface Run {
   readonly id: number;
   readonly name: string;
+  readonly external_id: string;
   status: string;
   conclusion: string | null;
   output?: { readonly text?: string } | undefined;
@@ -127,11 +128,13 @@ test("the registered channel handler concludes the failed attempt's checks from 
       name: checkName,
       status: "in_progress",
       conclusion: null,
+      external_id: "known-good-review:7:base:accepted:full:initial",
       output: { text: `<!-- slop-sheriff:review-attempt:${attempt} -->` },
     },
     ...reviewAxes.map((axis, index) => ({
       id: 10 + index,
       name: axisCheckName(axis),
+      external_id: `${axisCheckName(axis)}:7:accepted`,
       status: "in_progress",
       conclusion: null,
     })),
