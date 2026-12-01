@@ -137,7 +137,7 @@ async function pullRequestEight(url: URL, method: string, init?: RequestInit): P
     }
     const matching = eight.runs.filter((run) => run.name === url.searchParams.get("check_name"));
     // Octokit's paginator reads the response URL.
-    return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching }), "url", { value: url.href });
+    return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching.map((run) => ({ app: { id: fixtureAppId }, ...run })) }), "url", { value: url.href });
   }
   const update = path.match(/^\/repos\/acme\/widget\/check-runs\/(8\d{2})$/);
   if (method === "PATCH" && update) {

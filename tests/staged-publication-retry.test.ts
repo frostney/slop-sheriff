@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { fixtureAppId } from "./preload";
 import { Octokit } from "@octokit/rest";
 import { publishPendingReview, StaleRetryError } from "../agent/lib/publish-review";
 import { parseReviewConfig } from "../src/config/review-config";
@@ -108,7 +109,7 @@ function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean; prState
           const named = runs.filter((run) =>
             run.head_sha === listed[1] && run.name === url.searchParams.get("check_name"));
           // Octokit's paginator reads the response URL.
-          return Object.defineProperty(Response.json({ total_count: named.length, check_runs: named }), "url", { value: url.href });
+          return Object.defineProperty(Response.json({ total_count: named.length, check_runs: named.map((run) => ({ app: { id: fixtureAppId }, ...run })) }), "url", { value: url.href });
         }
         if (method === "POST" && url.pathname === "/repos/acme/widget/check-runs") {
           const run: Run = {
