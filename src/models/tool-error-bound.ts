@@ -12,14 +12,17 @@ import type { LanguageModelMiddleware } from "ai";
 // (tests/fixtures/runaway-tool-error-2026-11-28.json) on every later step.
 //
 // This bounds only that echo in the copy sent to the model, not the work.
-// Only a tool message's error text with the SDK's "Error message:" diagnostic
-// is changed: the echoed input before it keeps its start and end, and the
-// diagnostic is kept whole up to 16,000 characters, beyond which it keeps its
-// first 12,000 and last 3,000. Every other result passes through unchanged,
-// including provider-executed results in assistant messages, whose output
-// types providers restrict. The history Eve stores is unchanged, and the bound
-// is deterministic, so every step sends the same bytes and the provider's
-// prompt cache keeps matching.
+// Only a tool message's error text that starts the way the SDK renders that
+// error, and ends with its "Error message:" diagnostic, is changed: the echoed
+// input before the diagnostic keeps at most its first 2,400 and last 600
+// characters, and the diagnostic is kept whole up to 16,000 characters, beyond
+// which it keeps at most its first 12,000 and last 3,000. A cut that would
+// omit fewer than 100 characters is not made. Every other result passes
+// through unchanged, including other tool errors and provider-executed results
+// in assistant messages, whose output types providers restrict. The history
+// Eve stores is unchanged, and the bound is deterministic, so the error is
+// sent as the same bytes on every step and does not by itself break a prompt
+// prefix the provider could otherwise cache.
 
 /** Tool errors up to this length are never changed. */
 export const toolErrorBoundThreshold = 4_000;
@@ -29,6 +32,11 @@ const diagnosticLimit = 16_000;
 const diagnosticHead = 12_000;
 const diagnosticTail = 3_000;
 const diagnosticMarker = "\nError message: ";
+// How the AI SDK renders an InvalidToolInputError whose cause is unparseable
+// JSON or a schema mismatch (observed with ai 7.0.97, and in the 28 Nov
+// fixture). Providers limit tool names to letters, digits, "_" and "-"; any
+// name without a space or colon is accepted.
+const sdkInputEcho = /^AI_InvalidToolInputError: Invalid input for tool [^\s:]+: AI_(?:JSONParseError: JSON parsing failed: Text: |TypeValidationError: Type validation failed: Value: )/;
 // Clip only when it omits at least this many characters; the omission notice
 // itself takes about 50.
 const minimumSaving = 100;
@@ -53,7 +61,7 @@ function clipMiddle(text: string, head: number, tail: number): string {
 
 /** Bounds an SDK tool-input error's echoed input; returns any other text unchanged. */
 export function boundToolErrorText(value: string): string {
-  if (value.length <= toolErrorBoundThreshold) return value;
+  if (value.length <= toolErrorBoundThreshold || !sdkInputEcho.test(value)) return value;
   // The diagnostic follows the echo, so the last marker is the SDK's, even
   // when the echoed input itself contains the marker text.
   const split = value.lastIndexOf(diagnosticMarker);

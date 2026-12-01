@@ -355,16 +355,23 @@ tool call's input does not parse as JSON, or does not match the tool's schema,
 the AI SDK's error repeats the whole input before its `Error message:`
 diagnostic, and Eve re-sends that error on every later step. While reviewing
 PR #52 on 28 Nov, one lane re-sent a 642,832-character error
-(`tests/fixtures/runaway-tool-error-2026-11-28.json`). For such an error over
-4,000 characters, the part before the diagnostic (the error prefix and the
-echoed input) keeps its first 2,400 and last 600 characters. The diagnostic is kept whole up to 16,000 characters, and beyond
-that keeps its first 12,000 and last 3,000. Every other tool result is sent
-unchanged, including provider-executed results in assistant messages. Input
-that parses but fails the schema also stays in the model's own tool call,
-which is sent unchanged, so for that case the bound removes the second copy
-only; input that does not parse is stored in the call as `{}`. The
+(`tests/fixtures/runaway-tool-error-2026-11-28.json`). The bound applies only
+to a tool error that starts the way the SDK renders that error
+(`AI_InvalidToolInputError: Invalid input for tool <name>:` followed by its
+JSON-parse or type-validation cause) and is over 4,000 UTF-16 code units. The
+part before the diagnostic (the error prefix and the echoed input) then keeps
+at most its first 2,400 and last 600 units, and the diagnostic is kept whole up
+to 16,000 units, beyond that keeping at most its first 12,000 and last 3,000.
+A cut keeps a little less when it would otherwise split a surrogate pair, and
+is not made at all when it would omit fewer than 100 units, so an error just
+over 4,000 can stay whole. Every other tool result is sent unchanged,
+including other tool errors and provider-executed results in assistant
+messages. Input that parses but fails the schema also stays in the model's own
+tool call, which is sent unchanged, so for that case the bound removes the
+second copy only; input that does not parse is stored in the call as `{}`. The
 stored history keeps the full text, and the bound is deterministic, so the
-prompt cache still matches from step to step.
+error is sent as the same bytes on every step and does not by itself break a
+prompt prefix the provider could otherwise cache.
 
 The application uses Eve's native root input quota: 40,000,000 provider-reported
 tokens in installed Eve 0.52.5. The separate output guard remains 512,000 tokens.
