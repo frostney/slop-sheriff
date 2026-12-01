@@ -273,11 +273,13 @@ the GitHub channel's `session.failed` handler. While the session's review
 attempt still holds the checks on the head it was accepted for, the handler
 concludes the ones still running as `action_required` and, if the pull request
 is still on that head with no baseline, records the initial review as failed.
-It does not record the failure envelope, so continuation is not offered. Its
-comment asks for a manual full review only when no other attempt is running
-and no verdict was published on that head. The handler reads which attempt
-holds the checks and then updates them; a replacement that takes the runs over
-between those calls can still have them concluded.
+It does not record a failure envelope, so its comment offers no
+continuation. When the handler could read which attempt holds the checks, its
+comment asks for a manual full review only if no other attempt is running and
+no verdict was published on that head; when it could not, it asks for one. The
+handler reads the checks and the review state before it updates them, as the
+`turn.failed` path does for the state, so a replacement that takes over in
+between can still have its checks concluded or its state marked failed.
 
 A current-head failure also records a bounded, sanitized envelope beside the
 unchanged successful baseline. It binds the failed stage and completed axes to

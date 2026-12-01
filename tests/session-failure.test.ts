@@ -383,23 +383,47 @@ test("a failed initial review is recorded as failed, so a later push waits for a
   expect(push(recorded)).toMatchObject({ plan: { kind: "fail-closed", reason: "lost-baseline" } });
 });
 
-test("the review state is left alone when another attempt holds the checks, the head moved or a baseline exists", async () => {
+const fixtureReport = {
+  schemaVersion: 2, kind: "code-review", generatedAt: "2026-11-25T10:00:00.000Z", verdict: "APPROVE",
+  scope: { claim: "Fixture", base: "base", head: "head", dirtyState: "clean" },
+  coverage: { activeAxes: ["deduplication"], skippedAxes: [], staticOnly: [], unreached: [] },
+  churn: { window: "90 days", symbolCoverage: [], fileFallbacks: [] },
+  probes: [], findings: [], verifiedClaims: [], limitations: [],
+} as const;
+
+test("a failed initial review that was still debouncing on its head is recorded as failed too", async () => {
+  const stateComments = [stateComment({ initialFullStatus: "debouncing" })];
+  const { octokit } = fakeGitHub(runningReviewChecks(), { stateComments });
+  await concludeFailedSession({
+    event: recordedFailure,
+    octokitFor: () => octokit,
+    postComment: async () => {},
+    target: { ...target, pullRequest: 7 },
+  });
+  expect(decodeReviewState(stateComments[0]!.body)).toMatchObject({ initialFullStatus: "failed" });
+});
+
+test("the review state is left alone when another attempt holds the checks, the head moved, a baseline exists or a publication is pending", async () => {
   const baseline = {
     head: "older", patchFingerprint: "a".repeat(64), files: {},
     findingsArtifactUrl: "https://github.com/acme/widget/runs/1",
-    report: {
-      schemaVersion: 2, kind: "code-review", generatedAt: "2026-11-25T10:00:00.000Z", verdict: "APPROVE",
-      scope: { claim: "Fixture", base: "base", head: "older", dirtyState: "clean" },
-      coverage: { activeAxes: ["deduplication"], skippedAxes: [], staticOnly: [], unreached: [] },
-      churn: { window: "90 days", symbolCoverage: [], fileFallbacks: [] },
-      probes: [], findings: [], verifiedClaims: [], limitations: [],
+    report: { ...fixtureReport, scope: { ...fixtureReport.scope, head: "older" } },
+  };
+  const pendingPublication = {
+    identity: {
+      baseSha: "a".repeat(40), headSha: "b".repeat(40), patchFingerprint: "c".repeat(64),
+      executionRevision: "review-report-v2", planKind: "full", repositoryId: "R_widget", pullRequest: 7,
+      baselineHead: null, reviewPaths: [], activeAxes: ["deduplication"], selectedFindingIds: [],
     },
+    report: fixtureReport,
+    stagedAt: "2026-11-25T10:00:00.000Z",
   };
   for (const [name, runs, options, state] of [
     ["another attempt", runningReviewChecks("head", 1, "delivery-2"), {}, { initialFullStatus: "running" }],
     ["moved head", runningReviewChecks(), { pullHead: "newer" }, { initialFullStatus: "running" }],
     ["baseline", runningReviewChecks(), {}, { initialFullStatus: "completed", baseline }],
     ["debouncing with a moved head", runningReviewChecks(), { pullHead: "newer" }, { initialFullStatus: "debouncing" }],
+    ["pending publication", runningReviewChecks(), {}, { initialFullStatus: "running", pendingPublication }],
   ] as const) {
     const stateComments = [stateComment(state as Partial<ReviewState>)];
     const before = stateComments[0]!.body;

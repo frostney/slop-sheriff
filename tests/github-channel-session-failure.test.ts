@@ -9,6 +9,8 @@ import {
   withAcceptedReviewState,
 } from "../src/github/session-routing";
 import { reviewContextAttributes } from "../src/github/trusted-context";
+import { reviewBotLogin } from "../src/github/comment-identity";
+import { decodeReviewState, encodeReviewState } from "../src/github/review-state";
 import * as chatAdapter from "../src/github/chat-adapter";
 import * as connectChannel from "../src/github/connect-channel";
 
@@ -26,6 +28,9 @@ interface Run {
 
 const runs: Run[] = [];
 const comments: string[] = [];
+// The review state comment on PR 7, which the handler reads and rewrites.
+const stateComments: { id: number; body: string }[] = [];
+const botUser = { id: 123, login: reviewBotLogin, type: "Bot" };
 
 const octokit = new Octokit({
   request: {
@@ -47,6 +52,18 @@ const octokit = new Octokit({
           if (body.output) run.output = body.output as Run["output"];
         }
         return Response.json({ id: Number(update[1]) });
+      }
+      if (method === "GET" && url.pathname === "/repos/acme/widget/pulls/7") {
+        return Response.json({ number: 7, head: { sha: "accepted" }, base: { sha: "base" } });
+      }
+      if (method === "GET" && url.pathname === "/repos/acme/widget/issues/7/comments") {
+        return Response.json(stateComments.map((comment) => ({ ...comment, user: botUser })));
+      }
+      const edited = url.pathname.match(/^\/repos\/acme\/widget\/issues\/comments\/(\d+)$/);
+      if (method === "PATCH" && edited) {
+        const comment = stateComments.find((candidate) => candidate.id === Number(edited[1]));
+        if (comment) comment.body = String((JSON.parse(String(init?.body)) as { body: string }).body);
+        return Response.json({ ...comment, user: botUser });
       }
       throw new Error(`Unexpected GitHub request ${method} ${url.pathname}`);
     },
@@ -132,6 +149,11 @@ test("the registered channel handler concludes the failed attempt's checks from 
   const state = (sent as { readonly state: Record<string, unknown> }).state;
   expect(state[reviewAttemptStateKey]).toBe("delivery-7");
 
+  stateComments.push({ id: 500, body: encodeReviewState({
+    schemaVersion: 2, app: "known-good-review", pullRequest: 7, initialFullStatus: "running",
+    baseline: null, updatedAt: "2026-11-25T10:00:00.000Z",
+  }) });
+
   const handler = adapter["session.failed"];
   expect(typeof handler).toBe("function");
   await (handler as (data: unknown, context: unknown) => Promise<void>)(
@@ -149,4 +171,6 @@ test("the registered channel handler concludes the failed attempt's checks from 
   );
   expect(comments).toHaveLength(1);
   expect(comments[0]).toContain("Error id: a24f285c");
+  // The handler found the pull request from the channel state and recorded the failed initial review.
+  expect(decodeReviewState(stateComments[0]?.body ?? "")).toMatchObject({ initialFullStatus: "failed" });
 });
