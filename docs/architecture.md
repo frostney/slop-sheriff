@@ -271,15 +271,17 @@ A session that ends without `turn.failed`, because a durable step exhausted its
 retries and Eve emitted only `session.failed`, takes the same course through
 the GitHub channel's `session.failed` handler. While the session's review
 attempt still holds the checks on the head it was accepted for, the handler
-concludes the ones still running as `action_required`. If the pull request is
-still on that head with no baseline or pending publication, it records the
-initial review as failed, creating the review state when there is none yet.
-It does not record a failure envelope, so its comment offers no continuation.
-The comment asks for a manual full review only when the handler found no
-other attempt running, no verdict published on that head and the pull request
-still on it; when the pull request has moved, it names the failed attempt's
-commit instead, and when the handler could not read the checks or the pull
-request, it asks for one. The handler reads the checks and the review state
+concludes the ones still running as `action_required`, with what stopped and
+no advice. If the pull request is still on that head with no baseline or
+pending publication, it records the initial review as failed, creating the
+review state when the pull request has no state comment at all; a state
+comment that does not decode is left for recovery. It does not record a
+failure envelope, so its comment offers no continuation. The comment asks for
+a manual full review only when the handler found no other attempt running, no
+verdict published for that head on the current base, the pull request still
+on that head and not a draft; when the pull request has moved, it names the
+failed attempt's commit instead, and when the handler could not read the
+checks or the pull request, it asks for one. The handler reads the checks and the review state
 before it updates them, as the `turn.failed` path does for the state, so a
 replacement that takes over in between can still have its checks concluded or
 its state marked failed (#57).

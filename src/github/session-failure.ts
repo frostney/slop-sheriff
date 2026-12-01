@@ -32,12 +32,13 @@ function detailString(details: unknown, key: "errorId" | "name"): string | undef
  * What the failure comment says to do next: rerun the review, or nothing,
  * because another attempt is already running or a verdict was published.
  */
-export type FailedSessionNextStep = "rerun" | "other-attempt-running" | "verdict-published" | "head-moved";
+export type FailedSessionNextStep = "rerun" | "other-attempt-running" | "verdict-published" | "head-moved" | "draft";
 
 const nextStepText: Readonly<Record<FailedSessionNextStep, (headSha: string | null) => string>> = {
   "rerun": () => "A collaborator with write access can comment `@slop-sheriff full review` to run the review again.",
   "other-attempt-running": () => "Another review attempt is already running on this commit, so no rerun is needed.",
   "verdict-published": () => "A review verdict is already published on this commit, so no rerun is needed.",
+  "draft": () => "The pull request is a draft, so no review can run until it is marked ready for review.",
   "head-moved": (headSha) =>
     `This attempt reviewed commit ${headSha === null ? "an earlier commit" : `\`${headSha.slice(0, 12)}\``}, and the pull request has since moved to a newer commit, so there is nothing to rerun for it.`,
 };
@@ -53,14 +54,20 @@ export function failedSessionReason(
   next: FailedSessionNextStep = "rerun",
   headSha: string | null = null,
 ): string {
+  return [failedSessionDiagnosis(event), "", nextStepText[next](headSha)].join("\n");
+}
+
+/**
+ * What stopped, without advice: the concluded checks carry only this, since
+ * whether a rerun is wanted is settled after they are written.
+ */
+export function failedSessionDiagnosis(event: FailedSessionEvent): string {
   const name = boundedText(detailString(event.details, "name") ?? event.code, 64);
   const message = boundedText(event.message, 160);
   const id = detailString(event.details, "errorId");
   return [
     `A review attempt stopped before it could publish a verdict (${name}${message ? `: ${message}` : ""}).`,
     ...id ? [`Error id: ${boundedText(id, 80)}`] : [],
-    "",
-    nextStepText[next](headSha),
   ].join("\n");
 }
 
@@ -97,7 +104,7 @@ export async function concludeFailedSession(input: {
     const result = await concludeRunningChecks({
       attempt: input.target.reviewAttempt,
       context: { headSha, owner: input.target.owner, repo: input.target.repo },
-      message: reason,
+      message: failedSessionDiagnosis(input.event),
       octokit,
     });
     ({ concluded, failed } = result);
@@ -112,6 +119,7 @@ export async function concludeFailedSession(input: {
       initialReviewFailed = settled.markedFailed;
       if (settled.headMoved) next = "head-moved";
       else if (next === "rerun" && settled.verdictOnHead) next = "verdict-published";
+      else if (next === "rerun" && settled.draft) next = "draft";
     }
   } catch (error) {
     console.error(JSON.stringify({

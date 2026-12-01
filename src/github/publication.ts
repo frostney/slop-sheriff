@@ -1094,7 +1094,12 @@ export async function markInitialReviewRunning(
 export interface FailedReviewSettlement {
   /** The pull request moved to another head after the attempt was accepted. */
   readonly headMoved: boolean;
-  /** The review state holds a published verdict for the attempt's head. */
+  /** The pull request is a draft, so no review can run on it now. */
+  readonly draft: boolean;
+  /**
+   * The review state holds a published verdict for the attempt's head on the
+   * pull request's current base, so it covers the diff the attempt reviewed.
+   */
   readonly verdictOnHead: boolean;
   /** The initial review was recorded as failed. */
   readonly markedFailed: boolean;
@@ -1120,16 +1125,21 @@ export async function settleFailedInitialReview(
     repo: context.repo,
     pull_number: context.pullRequest,
   });
+  const draft = pullRequest.data.draft === true;
   if (pullRequest.data.head.sha !== context.headSha) {
-    return { headMoved: true, verdictOnHead: false, markedFailed: false };
+    return { headMoved: true, draft, verdictOnHead: false, markedFailed: false };
   }
   const state = await readLatestReviewState(octokit, context);
-  const verdictOnHead = state?.baseline?.head === context.headSha;
-  const unchanged = { headMoved: false, verdictOnHead, markedFailed: false };
+  const verdictOnHead = state?.baseline?.head === context.headSha &&
+    state.baseline.report.scope.base === pullRequest.data.base.sha;
+  const unchanged = { headMoved: false, draft, verdictOnHead, markedFailed: false };
   if (!owned || state?.baseline || state?.pendingPublication) return unchanged;
   if (state && state.initialFullStatus !== "debouncing" && state.initialFullStatus !== "running") {
     return unchanged;
   }
+  // A state comment that exists but does not decode (a missing part, say) is
+  // not an absent state: leave it for recovery rather than overwrite it.
+  if (!state && await hasReviewStateComment(octokit, context)) return unchanged;
   await writeReviewState(octokit, context, {
     ...(state ?? {
       schemaVersion: 2 as const,
@@ -1141,6 +1151,19 @@ export async function settleFailedInitialReview(
     updatedAt: new Date().toISOString(),
   });
   return { ...unchanged, markedFailed: true };
+}
+
+async function hasReviewStateComment(
+  octokit: OctokitClient,
+  context: Pick<TrustedGitHubContext, "owner" | "repo" | "pullRequest">,
+): Promise<boolean> {
+  const comments = await octokit.paginate(octokit.rest.issues.listComments, {
+    owner: context.owner,
+    repo: context.repo,
+    issue_number: context.pullRequest,
+    per_page: 100,
+  });
+  return comments.some((comment) => isReviewBotComment(comment) && isReviewStateComment(comment.body ?? ""));
 }
 
 export function validateReportPublicationIdentity(
