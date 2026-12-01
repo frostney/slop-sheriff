@@ -23,8 +23,10 @@ flowchart LR
 The native Eve GitHub route remains the only inbound webhook path. A thin route
 decorator recognizes GitHub App installation lifecycle payloads, verifies them
 with Eve's existing Connect OIDC verifier, and sends cleanup admission directly
-to Convex. Every other request is delegated unchanged to Eve, which creates one
-durable session per PR conversation and uses `steer` to cancel stale turns. The
+to Convex. Every other request is delegated unchanged to Eve, which keeps one
+conversation address per PR and uses `steer` to cancel stale turns. An accepted
+full or delta review starts a fresh session at that address; a review-control
+response continues the current one (`withFreshReviewSessions`). The
 channel turns off Eve's own checkout; the review's trusted preparation checks
 out the pinned revisions (see [Sandbox and telemetry](#sandbox-and-telemetry)).
 
@@ -310,8 +312,8 @@ uses for commands, then verifies the result. The runtime revision key replaces
 durable sandboxes when that contract changes instead of weakening Git's
 ownership checks.
 
-Each turn stops sandbox compute. The durable filesystem is resumed for the
-next delta. A close/merge operation removes `/workspace` contents and stops the
+Each turn stops sandbox compute. The sandbox's filesystem persists for the
+session's later turns; a fresh review session prepares its workspace again. A close/merge operation removes `/workspace` contents and stops the
 sandbox. The GitHub state artifact remains so review history is auditable.
 
 OpenTelemetry inputs and outputs are disabled. Eve emits its normal structural

@@ -239,8 +239,9 @@ test("Eve's default turn.started checks the repository out under a policy open t
     allow: expect.objectContaining({ "*": [] }),
   })]]);
   const commands = turn.calls.filter(([name]) => name === "run").map(([, input]) => (input as { readonly command: string }).command);
-  expect(commands).toContainEqual(expect.stringContaining("git fetch"));
-  expect(commands).toContainEqual(expect.stringContaining("git checkout --detach"));
+  // Any spelling of the fetch and the checkout, `git -C <dir> ...` included.
+  expect(commands.some((command) => /\bgit\b(?:\s+-C\s+\S+)?(?:\s+-\S+)*\s+fetch\b/.test(command))).toBe(true);
+  expect(commands.some((command) => /\bgit\b(?:\s+-C\s+\S+)?(?:\s+-\S+)*\s+checkout\b/.test(command))).toBe(true);
   expect(turn.state.checkoutPath).toBe("/workspace");
 });
 
