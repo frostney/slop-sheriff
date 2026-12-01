@@ -22,6 +22,7 @@ import {
   reviewReportState,
 } from "../lib/review-report";
 import { currentLaneCheckpointIdentity } from "../lib/review-evidence";
+import { reviewAttemptFromAuth } from "../../src/github/session-routing";
 
 import { assembleReviewReportInputSchema } from "../../src/review/tool-inputs";
 
@@ -89,6 +90,7 @@ export default defineTool({
       }
       reviewReportState.update(() => assembled);
       await stageReviewPublication({
+        attempt: reviewAttemptFromAuth(ctx.session.auth.current),
         context: trusted,
         identity: assembled.identity,
         octokit,

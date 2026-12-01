@@ -44,6 +44,8 @@ export const reviewStateSchema = z.object({
       identity: reportAssemblyIdentitySchema,
       report: reviewReportSchema,
       stagedAt: z.iso.datetime(),
+      /** The review attempt that staged it, which a retry must match. */
+      attempt: z.string().min(1).optional(),
     })
     .optional(),
   failure: reviewFailureEnvelopeSchema.optional(),
