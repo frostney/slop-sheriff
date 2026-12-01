@@ -314,16 +314,19 @@ Gateway answered with routing metadata logs `outcome: "succeeded"`: the requeste
 model, the final provider, and every model and provider attempt with its
 status code and success, each of which may be null when the Gateway leaves
 it out. A call whose response carries no routing metadata logs no success
-record. A failed call logs `outcome: "failed"` with the error class, and with
-a status code and generation id only when the Gateway returned an error
-response. That covers a request the Gateway rejected, which includes, but is
+record. A failed call logs `outcome: "failed"` with the error class, the HTTP
+status of the Gateway's response when there was one, and the generation id
+when the Gateway returned one; a connection failure or client timeout has
+neither. That covers a request the Gateway rejected, which includes, but is
 not only, every model in the chain failing, and a stream that failed after
 it opened: an error part, a rejected read or an end without a finish part.
 The failed record does not say which of these it was beyond its error class.
-A rejected read or an end without a finish part after the caller aborted is
-the abort's doing and logs nothing, as does a stream the caller cancelled. An
-error part is the Gateway's own report and is logged even after an abort, and
-so is a finish part, because the Gateway served that call. Provider error text
+Once the caller's signal is aborted, a failed request is logged only when it
+carries the Gateway's own HTTP response, and a rejected read or an end without
+a finish part is not logged, since the wrapper cannot tell whether the abort
+caused it. A stream the caller cancelled logs nothing. An error part is the
+Gateway's own report and is logged even after an abort, and so is a finish
+part, because the Gateway served that call. Provider error text
 is never logged.
 A routing record joins its `model.completed` record only through a non-null
 `generationId` both carry. Where they disagree on `fallbackUsed`, use the

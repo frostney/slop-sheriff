@@ -239,6 +239,7 @@ describe("installed Eve child-session routing", () => {
     expect((await prepare(thinking, base)).modelId).toBe("openai/gpt-5.6-sol");
     expect((await prepare(reviewGatewayModel(thinking), base)).modelId).toBe(thinking);
     const exact = catalog("openai/gpt-5.6-sol", thinking);
-    expect((await prepare(reviewGatewayModel(thinking), exact)).modelId).toBe((await prepare(thinking, exact)).modelId);
+    expect((await prepare(reviewGatewayModel(thinking), exact)).modelId).toBe(thinking);
+    expect((await prepare(thinking, exact)).modelId).toBe(thinking);
   });
 });

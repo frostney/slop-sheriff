@@ -49,9 +49,9 @@ const finishPart = (gateway: unknown): StreamPart => ({
   providerMetadata: { gateway } as never,
 });
 
-async function drain(reader: ReadableStreamDefaultReader<StreamPart>): Promise<unknown> {
+async function drain(reader: ReadableStreamDefaultReader<StreamPart>, parts: StreamPart[] = []): Promise<unknown> {
   try {
-    while (!(await reader.read()).done) { /* keep reading */ }
+    for (let next = await reader.read(); !next.done; next = await reader.read()) parts.push(next.value);
     return null;
   } catch (error) {
     return error;
@@ -131,6 +131,36 @@ describe("Gateway routing log", () => {
         outcome: "failed", error: "GatewayRateLimitError", statusCode: 429,
       }]);
     }
+  });
+
+  test("logs no status for a request that got no HTTP response, and only a string generation id", async () => {
+    const undiciTimeout = Object.assign(new TypeError("fetch failed"), { code: "UND_ERR_HEADERS_TIMEOUT" });
+    const cases = [
+      // A connection failure: @ai-sdk/gateway fills in status 500 for it.
+      [createGateway({ apiKey: "fixture-key", fetch: (async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch }), "GatewayResponseError"],
+      // A client timeout: @ai-sdk/gateway fills in status 408 for it.
+      [createGateway({ apiKey: "fixture-key", fetch: (async () => { throw undiciTimeout; }) as unknown as typeof fetch }), "GatewayTimeoutError"],
+      // An error response whose generation id is not a string.
+      [gatewayResponding(() => Response.json({ error: "not the documented shape", generationId: { nested: "x" } }, { status: 502 })), "GatewayResponseError"],
+    ] as const;
+    const statuses: unknown[] = [];
+    for (const [provider, error] of cases) {
+      logged = [];
+      await expect(generateText({ model: reviewGatewayModel("openai/gpt-6.2-sol", provider), prompt: "Reply.", maxRetries: 0 })).rejects.toThrow();
+      expect(logged).toMatchObject([{ outcome: "failed", error, generationId: null }]);
+      statuses.push((logged[0] as { statusCode: unknown }).statusCode);
+    }
+    expect(statuses).toEqual([null, null, 502]);
+  });
+
+  test("logs a rejected request that carries the Gateway's response even when the caller aborted meanwhile", async () => {
+    const abort = new AbortController();
+    const provider = gatewayResponding(() => {
+      abort.abort();
+      return Response.json({ error: { type: "rate_limit_exceeded", message: "PRIVATE provider detail" }, generationId: "gen_failed" }, { status: 429 });
+    });
+    await expect(generateText({ model: reviewGatewayModel("openai/gpt-6.2-sol", provider), prompt: "Reply.", maxRetries: 0, abortSignal: abort.signal })).rejects.toThrow();
+    expect(logged).toMatchObject([{ outcome: "failed", generationId: "gen_failed", statusCode: 429 }]);
   });
 
   test("logs nothing for a call its caller aborted before the Gateway answered", async () => {
@@ -234,12 +264,13 @@ describe("Gateway routing log", () => {
       },
     }), { headers: { "content-type": "text/event-stream" } }));
     const result = streamText({ model: reviewGatewayModel("openai/gpt-6.2-sol", provider), prompt: "Reply.", maxRetries: 0 });
-    // @ai-sdk/gateway reports the failed body as an APICallError, which the SDK throws to the stream's reader.
+    // @ai-sdk/gateway reports the failed body as an APICallError carrying the
+    // response's status, which the SDK throws to the stream's reader.
     await expect((async () => { for await (const _part of result.fullStream) { /* consume */ } })())
       .rejects.toThrow("Failed to process successful response");
     expect(logged).toEqual([{
       event: "known-good-review.model.routing", generationId: null, requestedModel: "openai/gpt-6.2-sol",
-      outcome: "failed", error: "AI_APICallError", statusCode: null,
+      outcome: "failed", error: "AI_APICallError", statusCode: 200,
     }]);
   });
 
@@ -284,10 +315,15 @@ describe("Gateway routing log", () => {
       const abort = new AbortController();
       const reader = await open(abort.signal);
       if (aborted) abort.abort();
-      controller.enqueue({ type: "error", error: { type: "overloaded_error" } });
-      controller.enqueue(finishPart(recorded.direct));
+      const errorPart: StreamPart = { type: "error", error: { type: "overloaded_error" } };
+      const finished = finishPart(recorded.direct);
+      controller.enqueue(errorPart);
+      controller.enqueue(finished);
       controller.close();
-      expect(await drain(reader)).toBeNull();
+      // The SDK still receives both parts, unchanged and in order.
+      const parts: StreamPart[] = [];
+      expect(await drain(reader, parts)).toBeNull();
+      expect(parts).toEqual([errorPart, finished]);
       expect(logged).toEqual([{
         event: "known-good-review.model.routing", generationId: null, requestedModel: "openai/gpt-6.2-sol",
         outcome: "failed", error: "unknown", statusCode: null,

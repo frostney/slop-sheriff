@@ -1,5 +1,5 @@
 import { GatewayError } from "@ai-sdk/gateway";
-import { gateway, wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from "ai";
+import { APICallError, gateway, wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from "ai";
 
 // AI Gateway reports in `providerMetadata.gateway.routing` which models and
 // providers it tried for a call and which one served it. Eve passes on only
@@ -114,15 +114,24 @@ function fallbackUsed(first: GatewayRoutingAttempt | undefined, servedModel: str
   return servedModel !== first.model;
 }
 
+// The HTTP status the Gateway answered with, or null when there was no
+// response. @ai-sdk/gateway gives every GatewayError a status, filling in 500
+// for a failed request without one and 408 for a client timeout; a real
+// response's status is on the APICallError it wraps.
+function responseStatus(error: unknown): number | null {
+  const call = GatewayError.isInstance(error) ? error.cause : error;
+  return APICallError.isInstance(call) && typeof call.statusCode === "number" ? call.statusCode : null;
+}
+
 export function gatewayFailureRecord(requestedModel: string, error: unknown): GatewayRoutingRecord {
   const gatewayError = GatewayError.isInstance(error) ? error : null;
   return {
     event: "known-good-review.model.routing",
-    generationId: gatewayError?.generationId ?? null,
+    generationId: text(gatewayError?.generationId),
     requestedModel,
     outcome: "failed",
     error: error instanceof Error ? error.name : "unknown",
-    statusCode: gatewayError?.statusCode ?? null,
+    statusCode: responseStatus(error),
   };
 }
 
@@ -135,11 +144,12 @@ function logFailure(requestedModel: string, error: unknown): void {
   console.info(JSON.stringify(gatewayFailureRecord(requestedModel, error)));
 }
 
-// An aborted call was cancelled by its caller, not failed by the Gateway, and
-// @ai-sdk/gateway reports the abort as a GatewayResponseError with status 500.
-// Log nothing for it rather than a status the Gateway never returned.
+// @ai-sdk/gateway reports a caller's abort as a GatewayResponseError with
+// status 500, which says nothing about the Gateway. So once the caller's
+// signal is aborted, a failure is logged only when it carries the Gateway's
+// own HTTP response.
 function rethrowLogged(requestedModel: string, error: unknown, abortSignal: AbortSignal | undefined): never {
-  if (abortSignal?.aborted !== true) logFailure(requestedModel, error);
+  if (abortSignal?.aborted !== true || responseStatus(error) !== null) logFailure(requestedModel, error);
   throw error;
 }
 
@@ -171,8 +181,8 @@ export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
     };
     // @ai-sdk/gateway passes the Gateway's own error parts through, while an
     // abort reaches this reader as a rejected read. So a rejected read or an
-    // early end after an abort is the abort's doing: log nothing for it, and
-    // leave the stream unsettled so a finish that still arrives is logged.
+    // early end is not logged once the caller's signal is aborted; the
+    // wrapper cannot tell whether the abort caused it.
     const failUnlessAborted = (error: unknown) => {
       if (params.abortSignal?.aborted !== true) fail(error);
     };
