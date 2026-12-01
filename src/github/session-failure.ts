@@ -1,6 +1,6 @@
 import type { Octokit } from "@octokit/rest";
 import { boundedText } from "./deterministic-presentation";
-import { concludeRunningChecks, markInitialReviewFailed, type UnconcludedCheck } from "./publication";
+import { concludeRunningChecks, settleFailedInitialReview, type UnconcludedCheck } from "./publication";
 
 /** The `session.failed` event data Eve passes to a channel. */
 export interface FailedSessionEvent {
@@ -32,12 +32,14 @@ function detailString(details: unknown, key: "errorId" | "name"): string | undef
  * What the failure comment says to do next: rerun the review, or nothing,
  * because another attempt is already running or a verdict was published.
  */
-export type FailedSessionNextStep = "rerun" | "other-attempt-running" | "verdict-published";
+export type FailedSessionNextStep = "rerun" | "other-attempt-running" | "verdict-published" | "head-moved";
 
-const nextStepText: Readonly<Record<FailedSessionNextStep, string>> = {
-  "rerun": "A collaborator with write access can comment `@slop-sheriff full review` to run the review again.",
-  "other-attempt-running": "Another review attempt is already running on this commit, so no rerun is needed.",
-  "verdict-published": "A review verdict is already published on this commit, so no rerun is needed.",
+const nextStepText: Readonly<Record<FailedSessionNextStep, (headSha: string | null) => string>> = {
+  "rerun": () => "A collaborator with write access can comment `@slop-sheriff full review` to run the review again.",
+  "other-attempt-running": () => "Another review attempt is already running on this commit, so no rerun is needed.",
+  "verdict-published": () => "A review verdict is already published on this commit, so no rerun is needed.",
+  "head-moved": (headSha) =>
+    `This attempt reviewed commit ${headSha === null ? "an earlier commit" : `\`${headSha.slice(0, 12)}\``}, and the pull request has since moved to a newer commit, so there is nothing to rerun for it.`,
 };
 
 /**
@@ -46,7 +48,11 @@ const nextStepText: Readonly<Record<FailedSessionNextStep, string>> = {
  * class, at most 160 characters of its message, and its error id. Every field
  * is bounded, so the reason always fits a check summary and a comment.
  */
-export function failedSessionReason(event: FailedSessionEvent, next: FailedSessionNextStep = "rerun"): string {
+export function failedSessionReason(
+  event: FailedSessionEvent,
+  next: FailedSessionNextStep = "rerun",
+  headSha: string | null = null,
+): string {
   const name = boundedText(detailString(event.details, "name") ?? event.code, 64);
   const message = boundedText(event.message, 160);
   const id = detailString(event.details, "errorId");
@@ -54,7 +60,7 @@ export function failedSessionReason(event: FailedSessionEvent, next: FailedSessi
     `A review attempt stopped before it could publish a verdict (${name}${message ? `: ${message}` : ""}).`,
     ...id ? [`Error id: ${boundedText(id, 80)}`] : [],
     "",
-    nextStepText[next],
+    nextStepText[next](headSha),
   ].join("\n");
 }
 
@@ -97,12 +103,15 @@ export async function concludeFailedSession(input: {
     ({ concluded, failed } = result);
     if (result.holder === "other-attempt") next = "other-attempt-running";
     if (result.holder === "published") next = "verdict-published";
-    // Only the attempt that owned the checks may record its initial review as
-    // failed; a replacement attempt keeps the review state it wrote.
-    if (result.holder === "this-attempt" && input.target.pullRequest !== null) {
-      initialReviewFailed = await markInitialReviewFailed(octokit, {
+    if (input.target.pullRequest !== null) {
+      // Only the attempt that held the checks may record its initial review as
+      // failed; a replacement attempt keeps the review state it wrote.
+      const settled = await settleFailedInitialReview(octokit, {
         headSha, owner: input.target.owner, pullRequest: input.target.pullRequest, repo: input.target.repo,
-      });
+      }, result.holder === "this-attempt");
+      initialReviewFailed = settled.markedFailed;
+      if (settled.headMoved) next = "head-moved";
+      else if (next === "rerun" && settled.verdictOnHead) next = "verdict-published";
     }
   } catch (error) {
     console.error(JSON.stringify({
@@ -119,5 +128,5 @@ export async function concludeFailedSession(input: {
     unconcludedChecks: failed,
     initialReviewFailed,
   }));
-  await input.postComment(next === "rerun" ? reason : failedSessionReason(input.event, next));
+  await input.postComment(next === "rerun" ? reason : failedSessionReason(input.event, next, input.target.headSha));
 }

@@ -116,6 +116,14 @@ const target = {
   reviewAttempt: "delivery-1",
 };
 
+const fixtureReport = {
+  schemaVersion: 2, kind: "code-review", generatedAt: "2026-11-25T10:00:00.000Z", verdict: "APPROVE",
+  scope: { claim: "Fixture", base: "base", head: "head", dirtyState: "clean" },
+  coverage: { activeAxes: ["deduplication"], skippedAxes: [], staticOnly: [], unreached: [] },
+  churn: { window: "90 days", symbolCoverage: [], fileFallbacks: [] },
+  probes: [], findings: [], verifiedClaims: [], limitations: [],
+} as const;
+
 function stateComment(state: Partial<ReviewState>): { id: number; body: string } {
   return {
     id: 500,
@@ -358,6 +366,66 @@ test("a published review is left as it is", async () => {
 
   expect(updates).toEqual([]);
   expect(comments).toEqual([failedSessionReason(recordedFailure, "verdict-published")]);
+  expect(comments[0]).toContain("already published");
+  expect(requestsManualFullReview(comments[0] ?? "")).toBe(false);
+});
+
+test("a first review that fails with no review state yet is recorded as failed", async () => {
+  // An authorized manual full review accepted before the pull request had any state.
+  const stateComments: { id: number; body: string }[] = [];
+  const { octokit } = fakeGitHub(runningReviewChecks(), { stateComments });
+  await concludeFailedSession({
+    event: recordedFailure,
+    octokitFor: () => octokit,
+    postComment: async () => {},
+    target: { ...target, pullRequest: 7 },
+  });
+  expect(stateComments).toHaveLength(1);
+  const recorded = decodeReviewState(stateComments[0]!.body);
+  expect(recorded).toMatchObject({ pullRequest: 7, initialFullStatus: "failed", baseline: null });
+  expect(planDispatch({ action: "synchronize", draft: false, head: "next", state: { kind: "valid", state: recorded! } }))
+    .toMatchObject({ plan: { kind: "fail-closed", reason: "lost-baseline" } });
+});
+
+test("a late failure on a head the pull request has left names that commit and offers no rerun", async () => {
+  const old = runningReviewChecks("0123456789abcdef0123", 100);
+  const newer = runningReviewChecks("newer", 200, "delivery-2");
+  const { octokit } = fakeGitHub([...old, ...newer], { pullHead: "newer", stateComments: [] });
+  const comments: string[] = [];
+  await concludeFailedSession({
+    event: recordedFailure,
+    octokitFor: () => octokit,
+    postComment: async (body) => { comments.push(body); },
+    target: { ...target, headSha: "0123456789abcdef0123", pullRequest: 7 },
+  });
+  expect(newer.every((run) => run.status === "in_progress")).toBe(true);
+  expect(comments).toHaveLength(1);
+  expect(comments[0]).toContain("`0123456789ab`");
+  expect(comments[0]).toContain("moved to a newer commit");
+  expect(requestsManualFullReview(comments[0] ?? "")).toBe(false);
+});
+
+test("a failed rerun on a head with a published verdict points to that verdict instead of another rerun", async () => {
+  // A review published its verdict for this head, then an authorized manual
+  // rerun of the same head took new checks and failed.
+  const stateComments = [stateComment({ initialFullStatus: "completed", baseline: {
+    head: "head", patchFingerprint: "a".repeat(64), files: {},
+    findingsArtifactUrl: "https://github.com/acme/widget/runs/1", report: fixtureReport,
+  } } as unknown as Partial<ReviewState>)];
+  const before = stateComments[0]!.body;
+  const runs = runningReviewChecks();
+  const { octokit } = fakeGitHub(runs, { stateComments });
+  const comments: string[] = [];
+  await concludeFailedSession({
+    event: recordedFailure,
+    octokitFor: () => octokit,
+    postComment: async (body) => { comments.push(body); },
+    target: { ...target, pullRequest: 7 },
+  });
+  expect(runs.every((run) => run.status === "completed" && run.conclusion === "action_required")).toBe(true);
+  expect(stateComments[0]!.body).toBe(before);
+  expect(comments[0]).toContain("already published");
+  expect(requestsManualFullReview(comments[0] ?? "")).toBe(false);
 });
 
 test("a failed initial review is recorded as failed, so a later push waits for a manual rerun", async () => {
@@ -383,13 +451,6 @@ test("a failed initial review is recorded as failed, so a later push waits for a
   expect(push(recorded)).toMatchObject({ plan: { kind: "fail-closed", reason: "lost-baseline" } });
 });
 
-const fixtureReport = {
-  schemaVersion: 2, kind: "code-review", generatedAt: "2026-11-25T10:00:00.000Z", verdict: "APPROVE",
-  scope: { claim: "Fixture", base: "base", head: "head", dirtyState: "clean" },
-  coverage: { activeAxes: ["deduplication"], skippedAxes: [], staticOnly: [], unreached: [] },
-  churn: { window: "90 days", symbolCoverage: [], fileFallbacks: [] },
-  probes: [], findings: [], verifiedClaims: [], limitations: [],
-} as const;
 
 test("a failed initial review that was still debouncing on its head is recorded as failed too", async () => {
   const stateComments = [stateComment({ initialFullStatus: "debouncing" })];
@@ -495,4 +556,8 @@ test("the message excerpt never splits a character at its bound", () => {
   });
   expect(reason).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
   expect(reason).toContain(`${"a".repeat(158)}…`);
+  // With room for the first person of the family but not the whole grapheme,
+  // the excerpt still goes straight to the ellipsis.
+  const roomForOne = failedSessionReason({ code: "FatalError", message: `${"a".repeat(157)}👩‍👩‍👧 then more`, sessionId: "s" });
+  expect(roomForOne).toContain(`${"a".repeat(157)}…)`);
 });

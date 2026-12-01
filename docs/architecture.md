@@ -271,15 +271,18 @@ A session that ends without `turn.failed`, because a durable step exhausted its
 retries and Eve emitted only `session.failed`, takes the same course through
 the GitHub channel's `session.failed` handler. While the session's review
 attempt still holds the checks on the head it was accepted for, the handler
-concludes the ones still running as `action_required` and, if the pull request
-is still on that head with no baseline, records the initial review as failed.
-It does not record a failure envelope, so its comment offers no
-continuation. When the handler could read which attempt holds the checks, its
-comment asks for a manual full review only if no other attempt is running and
-no verdict was published on that head; when it could not, it asks for one. The
-handler reads the checks and the review state before it updates them, as the
-`turn.failed` path does for the state, so a replacement that takes over in
-between can still have its checks concluded or its state marked failed.
+concludes the ones still running as `action_required`. If the pull request is
+still on that head with no baseline or pending publication, it records the
+initial review as failed, creating the review state when there is none yet.
+It does not record a failure envelope, so its comment offers no continuation.
+The comment asks for a manual full review only when the handler found no
+other attempt running, no verdict published on that head and the pull request
+still on it; when the pull request has moved, it names the failed attempt's
+commit instead, and when the handler could not read the checks or the pull
+request, it asks for one. The handler reads the checks and the review state
+before it updates them, as the `turn.failed` path does for the state, so a
+replacement that takes over in between can still have its checks concluded or
+its state marked failed (#57).
 
 A current-head failure also records a bounded, sanitized envelope beside the
 unchanged successful baseline. It binds the failed stage and completed axes to

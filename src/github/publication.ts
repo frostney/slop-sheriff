@@ -1090,33 +1090,57 @@ export async function markInitialReviewRunning(
   });
 }
 
+/** What the pull request says about a review attempt that stopped for good. */
+export interface FailedReviewSettlement {
+  /** The pull request moved to another head after the attempt was accepted. */
+  readonly headMoved: boolean;
+  /** The review state holds a published verdict for the attempt's head. */
+  readonly verdictOnHead: boolean;
+  /** The initial review was recorded as failed. */
+  readonly markedFailed: boolean;
+}
+
 /**
- * Records that the initial full review stopped for good, as the turn-failure
- * path does through writeReviewFailureState, so a later push plans a lost
+ * Settles the review state after a review attempt stopped for good without a
+ * turn failure. When `owned` (the attempt still held its checks) and the pull
+ * request is still on `headSha`, it records the initial full review as failed,
+ * as the turn-failure path does through writeReviewFailureState, creating the
+ * state when the pull request has none yet. A later push then plans a lost
  * baseline and waits for an authorized manual rerun instead of starting
- * another automatic full review. Only an initial review still debouncing or
- * running while the pull request is on `headSha` is changed: a completed
- * baseline, a pending publication or a moved head is left alone.
+ * another automatic full review. A baseline, a pending publication, a moved
+ * head or a state past its initial review is left alone.
  */
-export async function markInitialReviewFailed(
+export async function settleFailedInitialReview(
   octokit: OctokitClient,
   context: Pick<TrustedGitHubContext, "headSha" | "owner" | "repo" | "pullRequest">,
-): Promise<boolean> {
+  owned: boolean,
+): Promise<FailedReviewSettlement> {
   const pullRequest = await octokit.rest.pulls.get({
     owner: context.owner,
     repo: context.repo,
     pull_number: context.pullRequest,
   });
-  if (pullRequest.data.head.sha !== context.headSha) return false;
+  if (pullRequest.data.head.sha !== context.headSha) {
+    return { headMoved: true, verdictOnHead: false, markedFailed: false };
+  }
   const state = await readLatestReviewState(octokit, context);
-  if (!state || state.baseline || state.pendingPublication) return false;
-  if (state.initialFullStatus !== "debouncing" && state.initialFullStatus !== "running") return false;
+  const verdictOnHead = state?.baseline?.head === context.headSha;
+  const unchanged = { headMoved: false, verdictOnHead, markedFailed: false };
+  if (!owned || state?.baseline || state?.pendingPublication) return unchanged;
+  if (state && state.initialFullStatus !== "debouncing" && state.initialFullStatus !== "running") {
+    return unchanged;
+  }
   await writeReviewState(octokit, context, {
-    ...state,
+    ...(state ?? {
+      schemaVersion: 2 as const,
+      app: legacyCheckName,
+      pullRequest: context.pullRequest,
+      baseline: null,
+    }),
     initialFullStatus: "failed",
     updatedAt: new Date().toISOString(),
   });
-  return true;
+  return { ...unchanged, markedFailed: true };
 }
 
 export function validateReportPublicationIdentity(
