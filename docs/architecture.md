@@ -258,10 +258,9 @@ fixed aggregate and axis names, and the pull request that each run's external
 id names. Check runs belong to a commit, so pull requests that share a head
 commit each open, conclude and publish only their own runs. Lookup lists all
 runs (`filter=all`), because GitHub's default listing keeps only the most
-recently completed run of each name on a commit. This scoping covers Slop
-Sheriff's own lookups and writes only: GitHub's checks view and required-check
-evaluation still read the commit's runs, so they are not specific to one pull
-request when pull requests share a head.
+recently completed run of each name on a commit. This scoping changes only
+Slop Sheriff's own lookups and writes; it does not change how GitHub displays
+checks or evaluates required checks.
 
 State uses a single comment when it fits, gzip when necessary, then immutable
 digest-addressed parts when compressed state needs multiple comments. Parts must

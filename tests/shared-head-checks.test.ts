@@ -22,9 +22,9 @@ const bases: Readonly<Record<number, string>> = { 7: "7".repeat(40), 8: "8".repe
 
 interface Run {
   readonly id: number;
-  readonly name: string;
+  name: string;
   readonly head_sha: string;
-  readonly external_id: string;
+  external_id: string;
   status: string;
   conclusion: string | null;
   /** Order of the run's latest completion, which `filter=latest` sorts by. */
@@ -114,6 +114,9 @@ function fakeGitHub() {
         if (method === "PATCH" && update) {
           const run = runs.find((candidate) => candidate.id === Number(update[1]));
           if (!run) return Response.json({ message: "Not Found" }, { status: 404 });
+          // GitHub applies a name or external id an update sends.
+          if (typeof body.name === "string") run.name = body.name;
+          if (typeof body.external_id === "string") run.external_id = body.external_id;
           run.status = String(body.status ?? run.status);
           run.conclusion = (body.conclusion as string | undefined) ?? null;
           if (run.status === "completed") run.completedAt = ++completions;
@@ -180,6 +183,8 @@ test("pull requests that share a head commit each keep their own checks, attempt
     });
     comments.get(pullRequest)!.push({ id: 900 + pullRequest, body: runningState(pullRequest) });
   }
+  // Which run belongs to which pull request, by run id, as dispatch left it.
+  const owners = () => new Map(runs.map((run) => [run.id, `${run.name}@${run.external_id.split(":")[1]}`]));
   // PR 8's dispatch opened its own runs instead of taking over PR 7's.
   for (const pullRequest of [7, 8]) {
     expect(ownRuns(pullRequest).map((run) => run.name).sort())
@@ -187,6 +192,7 @@ test("pull requests that share a head commit each keep their own checks, attempt
     expect(reviewAttemptOf(aggregate(pullRequest)?.output.text)).toBe(`delivery-${pullRequest}`);
   }
 
+  const dispatched = owners();
   // PR 7's session fails; its checks conclude and PR 8's keep running.
   const posted: string[] = [];
   await concludeFailedSession({
@@ -216,8 +222,13 @@ test("pull requests that share a head commit each keep their own checks, attempt
   // PR 7 still finds it and adds no second incomplete check.
   const before = runs.length;
   const pagesBefore = github.laterPages();
+  const pr7Aggregate = structuredClone(aggregate(7));
   await publishFailClosedCheck({ context: context(7), octokit, message: "Review stopped." });
   expect(runs).toHaveLength(before);
+  // PR 7's run keeps its failure diagnosis and attempt marker.
+  expect(aggregate(7)).toEqual(pr7Aggregate);
+  // No write moved a run to another name or pull request.
+  expect(owners()).toEqual(dispatched);
   // PR 7's run sat behind PR 8's newer one, on a later page.
   expect(github.laterPages()).toBeGreaterThan(pagesBefore);
   expect(ownRuns(8).every((run) => run.conclusion === "success")).toBe(true);

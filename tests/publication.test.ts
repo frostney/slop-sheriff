@@ -28,6 +28,7 @@ const botUser = { id: 123, login: "known-good-review[bot]", type: "Bot" };
 
 test.each([false, true])("failed review check never claims completion (existing check: %s)", async (existing) => {
   const writes: unknown[] = [];
+  const targets: string[] = [];
   const aggregateReads: string[] = [];
   const octokit = new Octokit({ request: { fetch: async (resource: Request | string | URL, init?: RequestInit) => {
     if ((init?.method ?? "GET") === "GET") {
@@ -38,10 +39,13 @@ test.each([false, true])("failed review check never claims completion (existing 
       return json({ total_count: legacy ? 1 : 0, check_runs: legacy ? [{ id: 123, name: "known-good-review", status: "in_progress", external_id: "known-good-review:7:base:head:full:initial" }] : [] });
     }
     writes.push(JSON.parse(String(init?.body)));
+    targets.push(`${init?.method} ${new URL(String(resource)).pathname}`);
     return json({ id: 123, html_url: "https://github.com/acme/widget/runs/123" });
   } } });
   await publishFailClosedCheck({ context: context(), octokit, message: "Review stopped at axes; no lanes completed." });
   expect(writes).toHaveLength(1);
+  // The selected run is updated in place; a new run is created only when none exists.
+  expect(targets).toEqual([existing ? "PATCH /repos/acme/widget/check-runs/123" : "POST /repos/acme/widget/check-runs"]);
   // The aggregate is selected once, and that selection is the one written.
   expect(aggregateReads.sort()).toEqual(["known-good-review", "slop-sheriff"]);
   const check = z.object({
