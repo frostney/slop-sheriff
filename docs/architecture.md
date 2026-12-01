@@ -260,7 +260,9 @@ commit each open, conclude and publish only their own runs. Lookup lists all
 runs (`filter=all`), because GitHub's default listing keeps only the most
 recently completed run of each name on a commit. GitHub's checks view also
 shows only the newest run of a name, so such pull requests display whichever
-of their runs is newest.
+of their runs is newest, and a required `slop-sheriff` Check is read from the
+same runs on the commit, which GitHub documents as ambiguous when names repeat:
+such pull requests can gate on each other's latest result.
 
 State uses a single comment when it fits, gzip when necessary, then immutable
 digest-addressed parts when compressed state needs multiple comments. Parts must

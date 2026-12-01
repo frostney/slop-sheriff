@@ -104,7 +104,7 @@ export async function concludeFailedSession(input: {
     const headSha = input.target.headSha;
     if (headSha === null) throw new Error("The failed session has no accepted head");
     // Pull requests can share a head commit; the checks are this pull request's
-    // only when their external id names it (see latestCheck).
+    // only when their external id names it (see reviewCheckRuns).
     const pullRequest = input.target.pullRequest;
     if (pullRequest === null) throw new Error("The failed session has no pull request");
     const octokit = input.octokitFor(input.target.installationId);
