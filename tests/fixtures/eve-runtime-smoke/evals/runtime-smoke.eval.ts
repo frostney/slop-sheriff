@@ -134,6 +134,6 @@ export default defineEval({
     const requested = window.events.find((event) => event.type === "actions.requested" && event.data.actions.some((action) => "toolName" in action && action.toolName === "review_workflow"));
     if (!requested || requested.type !== "actions.requested" || requested.data.stepIndex !== 16) throw new Error("Workflow cutoff was not exercised at step sixteen");
     if (window.events.some((event) => event.type === "subagent.called")) throw new Error("Workflow cutoff dispatched a child");
-    if (!JSON.stringify(window.events).includes("further workflow dispatch is forbidden")) throw new Error("Workflow cutoff did not fail through the application hook");
+    if (!JSON.stringify(window.events).includes("further workflow dispatch, delegation and waiting are forbidden")) throw new Error("Workflow cutoff did not fail through the application hook");
   },
 });
