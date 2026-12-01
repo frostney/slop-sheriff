@@ -24,6 +24,7 @@ import { SandboxKey, SessionKey } from "../node_modules/eve/dist/src/context/key
 interface Run {
   readonly id: number;
   readonly name: string;
+  readonly external_id: string;
   status: string;
   conclusion: string | null;
   output?: { readonly text?: string } | undefined;
@@ -43,7 +44,7 @@ const octokit = new Octokit({
       if (method === "GET" && url.pathname === "/repos/acme/widget/commits/accepted/check-runs") {
         const name = url.searchParams.get("check_name");
         const matching = runs.filter((run) => run.name === name);
-        return Response.json({ total_count: matching.length, check_runs: matching });
+        return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching }), "url", { value: url.href });
       }
       const update = url.pathname.match(/^\/repos\/acme\/widget\/check-runs\/(\d+)$/);
       if (method === "PATCH" && update) {
@@ -130,11 +131,13 @@ test("the registered channel handler concludes the failed attempt's checks from 
       name: checkName,
       status: "in_progress",
       conclusion: null,
+      external_id: "known-good-review:7:base:accepted:full:initial",
       output: { text: `<!-- slop-sheriff:review-attempt:${attempt} -->` },
     },
     ...reviewAxes.map((axis, index) => ({
       id: 10 + index,
       name: axisCheckName(axis),
+      external_id: `${axisCheckName(axis)}:7:accepted`,
       status: "in_progress",
       conclusion: null,
     })),

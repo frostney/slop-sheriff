@@ -15,7 +15,10 @@ export interface FailedSessionTarget {
   readonly headSha: string | null;
   readonly installationId: number | null;
   readonly owner: string;
-  /** The pull request the session reviews, when its state names one. */
+  /**
+   * The pull request the session reviews, when its state names one. Without
+   * it no check can be told apart from another pull request's on the head.
+   */
   readonly pullRequest: number | null;
   readonly repo: string;
   /** The review attempt the session runs (see withAcceptedReviewState). */
@@ -100,27 +103,28 @@ export async function concludeFailedSession(input: {
     // used in its place, and runs another attempt took over are left alone.
     const headSha = input.target.headSha;
     if (headSha === null) throw new Error("The failed session has no accepted head");
+    // Pull requests can share a head commit; the checks are this pull request's
+    // only when their external id names it (see reviewCheckRuns).
+    const pullRequest = input.target.pullRequest;
+    if (pullRequest === null) throw new Error("The failed session has no pull request");
     const octokit = input.octokitFor(input.target.installationId);
+    const context = { headSha, owner: input.target.owner, pullRequest, repo: input.target.repo };
     const result = await concludeRunningChecks({
       attempt: input.target.reviewAttempt,
-      context: { headSha, owner: input.target.owner, repo: input.target.repo },
+      context,
       message: failedSessionDiagnosis(input.event),
       octokit,
     });
     ({ concluded, failed } = result);
     if (result.holder === "other-attempt") next = "other-attempt-running";
     if (result.holder === "published") next = "verdict-published";
-    if (input.target.pullRequest !== null) {
-      // Only the attempt that held the checks may record its initial review as
-      // failed; a replacement attempt keeps the review state it wrote.
-      const settled = await settleFailedInitialReview(octokit, {
-        headSha, owner: input.target.owner, pullRequest: input.target.pullRequest, repo: input.target.repo,
-      }, result.holder === "this-attempt");
-      initialReviewFailed = settled.markedFailed;
-      if (settled.headMoved) next = "head-moved";
-      else if (next === "rerun" && settled.verdictOnHead) next = "verdict-published";
-      else if (next === "rerun" && settled.draft) next = "draft";
-    }
+    // Only the attempt that held the checks may record its initial review as
+    // failed; a replacement attempt keeps the review state it wrote.
+    const settled = await settleFailedInitialReview(octokit, context, result.holder === "this-attempt");
+    initialReviewFailed = settled.markedFailed;
+    if (settled.headMoved) next = "head-moved";
+    else if (next === "rerun" && settled.verdictOnHead) next = "verdict-published";
+    else if (next === "rerun" && settled.draft) next = "draft";
   } catch (error) {
     console.error(JSON.stringify({
       event: "known-good-review.session_failure.checks_failed",

@@ -29,12 +29,12 @@ import {
   reviewControlResponse,
 } from "../../src/github/manual-full";
 import {
-  reviewCheckNames,
   parseActiveReviewExternalId,
   pendingPublicationRetry,
   publishFailClosedCheck,
   publishInProgressCheck,
   publishReview,
+  reviewCheckRuns,
   writeReviewState,
 } from "../../src/github/publication";
 import { pendingReviewState } from "../../src/github/review-state";
@@ -72,15 +72,6 @@ const repositoryDetailsSchema = z.object({
   id: z.number().int().positive(),
   node_id: z.string().min(1),
   created_at: z.iso.datetime(),
-});
-const checkRunsSchema = z.object({
-  check_runs: z.array(
-    z.object({
-      id: z.number().int().positive(),
-      name: z.string(),
-      external_id: z.string().nullable().optional(),
-    }),
-  ),
 });
 
 async function fetchPullRequest(ctx: GitHubInboundContext, number: number) {
@@ -174,13 +165,14 @@ async function fetchActiveReviewIdentity(
   baseSha: string,
   headSha: string,
 ) {
-  const responses = await Promise.all(reviewCheckNames.map((name) => ctx.github.request({
-    method: "GET",
-    path: `/repos/${ctx.repository.owner}/${ctx.repository.name}/commits/${headSha}/check-runs?check_name=${name}&filter=latest&per_page=100`,
-  })));
-  const checks = responses.flatMap((response) => checkRunsSchema.parse(response.body).check_runs)
-    .filter((check) => reviewCheckNames.some((name) => name === check.name))
-    .sort((left, right) => right.id - left.id);
+  const installationId = ctx.github.installationId;
+  if (!installationId) throw new Error("GitHub webhook did not include an installation id");
+  const checks = await reviewCheckRuns(githubAdapter(installationId).octokit, {
+    headSha,
+    owner: ctx.repository.owner,
+    pullRequest,
+    repo: ctx.repository.name,
+  });
   for (const check of checks) {
     const identity = parseActiveReviewExternalId(check.external_id, {
       pullRequest,
