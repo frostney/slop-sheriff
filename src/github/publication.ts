@@ -288,9 +288,11 @@ async function reviewWasSubmitted(
   return false;
 }
 
+type CheckTarget = Pick<TrustedGitHubContext, "headSha" | "owner" | "repo">;
+
 async function latestCheck(
   octokit: OctokitClient,
-  context: Omit<TrustedGitHubContext, "patchFingerprint">,
+  context: CheckTarget,
   name = checkName,
 ) {
   const names = [name, name.replace(/^slop-sheriff(?= \/|$)/, legacyCheckName)];
@@ -357,10 +359,26 @@ async function upsertCheck(
   ).data;
 }
 
+const reviewAttemptPattern = /<!-- slop-sheriff:review-attempt:([^ ]+) -->/;
+
+/** The review attempt that owns a running aggregate check, from its output. */
+export function reviewAttemptOf(text: string | null | undefined): string | null {
+  return text?.match(reviewAttemptPattern)?.[1] ?? null;
+}
+
+function reviewAttemptMarker(attempt: string): string {
+  return `<!-- slop-sheriff:review-attempt:${attempt.replace(/\s+/g, "")} -->`;
+}
+
 export async function publishInProgressCheck(input: {
   readonly context: Omit<TrustedGitHubContext, "patchFingerprint">;
   readonly octokit: OctokitClient;
   readonly review: ActiveReviewIdentity;
+  /**
+   * The accepted dispatch (its GitHub delivery id). A replacement review on
+   * the same head reuses the running check runs and takes them over.
+   */
+  readonly attempt?: string | null;
   readonly activeAxes?: readonly ReviewAxis[];
   readonly skippedAxes?: readonly ReviewAxis[];
 }): Promise<string> {
@@ -375,6 +393,7 @@ export async function publishInProgressCheck(input: {
     output: {
       title: "Slop Sheriff: review in progress",
       summary: `A ${input.review.kind} review was accepted and is currently running.`,
+      ...input.attempt ? { text: reviewAttemptMarker(input.attempt) } : {},
     },
   };
   const check = existing && existing.status !== "completed"
@@ -893,16 +912,53 @@ async function reconcileFindingComments(
   };
 }
 
+/** Runs a GitHub write once more when its first attempt is rejected. */
+async function withOneRetry<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch {
+    return await write();
+  }
+}
+
+/** A check this process could not conclude, with a safe description of why. */
+export interface UnconcludedCheck {
+  readonly check: string;
+  readonly error: string;
+  readonly status: number | null;
+}
+
+function unconcludedCheck(check: string, error: unknown): UnconcludedCheck {
+  const status = typeof error === "object" && error !== null && "status" in error &&
+    typeof (error as { status: unknown }).status === "number"
+    ? (error as { status: number }).status
+    : null;
+  return { check, error: error instanceof Error ? error.name : "unknown", status };
+}
+
 async function failRunningAxisChecks(
   octokit: OctokitClient,
-  context: Omit<TrustedGitHubContext, "patchFingerprint">,
+  context: CheckTarget,
   message: string,
-): Promise<void> {
-  await Promise.all(
+): Promise<number> {
+  const result = await concludeRunningAxisChecks(octokit, context, message);
+  if (result.failed.length > 0) {
+    throw new AggregateError(result.failed, "Some review axis checks could not be concluded");
+  }
+  return result.concluded;
+}
+
+async function concludeRunningAxisChecks(
+  octokit: OctokitClient,
+  context: CheckTarget,
+  message: string,
+): Promise<{ readonly concluded: number; readonly failed: readonly UnconcludedCheck[] }> {
+  // Attempt every axis even when one update fails, then report the failures.
+  const settled = await Promise.allSettled(
     reviewAxes.map(async (axis) => {
       const existing = await latestCheck(octokit, context, axisCheckName(axis));
-      if (!existing || existing.status === "completed") return;
-      await octokit.rest.checks.update({
+      if (!existing || existing.status === "completed") return false;
+      await withOneRetry(() => octokit.rest.checks.update({
         owner: context.owner,
         repo: context.repo,
         check_run_id: existing.id,
@@ -914,9 +970,15 @@ async function failRunningAxisChecks(
           title: `${axis}: incomplete`,
           summary: message,
         },
-      });
+      }));
+      return true;
     }),
   );
+  return {
+    concluded: settled.filter((result) => result.status === "fulfilled" && result.value).length,
+    failed: settled.flatMap((result, index) =>
+      result.status === "rejected" ? [unconcludedCheck(axisCheckName(reviewAxes[index]!), result.reason)] : []),
+  };
 }
 
 async function retireTimelineFindingComments(
@@ -951,7 +1013,7 @@ async function retireTimelineFindingComments(
 
 export async function writeReviewState(
   octokit: OctokitClient,
-  context: TrustedGitHubContext,
+  context: Pick<TrustedGitHubContext, "owner" | "repo" | "pullRequest">,
   state: ReviewState,
 ): Promise<void> {
   if (state.pullRequest !== context.pullRequest) throw new Error("Review state belongs to another pull request");
@@ -1026,6 +1088,82 @@ export async function markInitialReviewRunning(
     initialFullStatus: "running",
     updatedAt: new Date().toISOString(),
   });
+}
+
+/** What the pull request says about a review attempt that stopped for good. */
+export interface FailedReviewSettlement {
+  /** The pull request moved to another head after the attempt was accepted. */
+  readonly headMoved: boolean;
+  /** The pull request is a draft, so no review can run on it now. */
+  readonly draft: boolean;
+  /**
+   * The review state holds a published verdict for the attempt's head on the
+   * pull request's current base, so it covers the diff the attempt reviewed.
+   */
+  readonly verdictOnHead: boolean;
+  /** The initial review was recorded as failed. */
+  readonly markedFailed: boolean;
+}
+
+/**
+ * Settles the review state after a review attempt stopped for good without a
+ * turn failure. When `owned` (the attempt still held its checks) and the pull
+ * request is still on `headSha`, it records the initial full review as failed,
+ * as the turn-failure path does through writeReviewFailureState, creating the
+ * state when the pull request has none yet. A later push then plans a lost
+ * baseline and waits for an authorized manual rerun instead of starting
+ * another automatic full review. A baseline, a pending publication, a moved
+ * head or a state past its initial review is left alone.
+ */
+export async function settleFailedInitialReview(
+  octokit: OctokitClient,
+  context: Pick<TrustedGitHubContext, "headSha" | "owner" | "repo" | "pullRequest">,
+  owned: boolean,
+): Promise<FailedReviewSettlement> {
+  const pullRequest = await octokit.rest.pulls.get({
+    owner: context.owner,
+    repo: context.repo,
+    pull_number: context.pullRequest,
+  });
+  const draft = pullRequest.data.draft === true;
+  if (pullRequest.data.head.sha !== context.headSha) {
+    return { headMoved: true, draft, verdictOnHead: false, markedFailed: false };
+  }
+  const state = await readLatestReviewState(octokit, context);
+  const verdictOnHead = state?.baseline?.head === context.headSha &&
+    state.baseline.report.scope.base === pullRequest.data.base.sha;
+  const unchanged = { headMoved: false, draft, verdictOnHead, markedFailed: false };
+  if (!owned || state?.baseline || state?.pendingPublication) return unchanged;
+  if (state && state.initialFullStatus !== "debouncing" && state.initialFullStatus !== "running") {
+    return unchanged;
+  }
+  // A state comment that exists but does not decode (a missing part, say) is
+  // not an absent state: leave it for recovery rather than overwrite it.
+  if (!state && await hasReviewStateComment(octokit, context)) return unchanged;
+  await writeReviewState(octokit, context, {
+    ...(state ?? {
+      schemaVersion: 2 as const,
+      app: legacyCheckName,
+      pullRequest: context.pullRequest,
+      baseline: null,
+    }),
+    initialFullStatus: "failed",
+    updatedAt: new Date().toISOString(),
+  });
+  return { ...unchanged, markedFailed: true };
+}
+
+async function hasReviewStateComment(
+  octokit: OctokitClient,
+  context: Pick<TrustedGitHubContext, "owner" | "repo" | "pullRequest">,
+): Promise<boolean> {
+  const comments = await octokit.paginate(octokit.rest.issues.listComments, {
+    owner: context.owner,
+    repo: context.repo,
+    issue_number: context.pullRequest,
+    per_page: 100,
+  });
+  return comments.some((comment) => isReviewBotComment(comment) && isReviewStateComment(comment.body ?? ""));
 }
 
 export function validateReportPublicationIdentity(
@@ -1341,6 +1479,83 @@ export async function publishFailClosedCheck(input: {
     check.html_url ??
     `https://github.com/${input.context.repository}/pull/${input.context.pullRequest}/checks`
   );
+}
+
+/**
+ * Concludes the review checks still running on one head after the review
+ * attempt that owns them stopped for good, so no check waits forever. The
+ * running aggregate check names its owning attempt; when another attempt has
+ * taken the runs over, nothing is touched. Checks that already completed keep
+ * their result: a published review is never overwritten.
+ */
+export async function concludeRunningChecks(input: {
+  readonly attempt: string | null;
+  readonly context: CheckTarget;
+  readonly message: string;
+  readonly octokit: OctokitClient;
+}): Promise<{
+  /**
+   * Who holds the review checks on this head: this attempt, no review at all,
+   * another attempt still running, or a review that published its verdict.
+   */
+  readonly holder: "this-attempt" | "none" | "other-attempt" | "published";
+  readonly concluded: number;
+  readonly failed: readonly UnconcludedCheck[];
+}> {
+  const owner = await latestCheck(input.octokit, input.context);
+  if (owner === undefined) return { holder: "none", concluded: 0, failed: [] };
+  // The attempt still owns the runs while its aggregate is running, and after
+  // it concluded the aggregate as incomplete itself (the marker is kept), so a
+  // second pass can still reach an axis whose first update was rejected.
+  const incomplete = owner.status !== "completed" || owner.conclusion === "action_required";
+  if (!incomplete) return { holder: "published", concluded: 0, failed: [] };
+  if (reviewAttemptOf(owner.output?.text) !== input.attempt) {
+    // An attempt that ended incomplete itself leaves nothing running to defer to.
+    return { holder: owner.status === "completed" ? "none" : "other-attempt", concluded: 0, failed: [] };
+  }
+  const [axes, aggregate] = await Promise.all([
+    concludeRunningAxisChecks(input.octokit, input.context, input.message),
+    owner.status === "completed"
+      ? Promise.resolve<UnconcludedCheck | boolean>(false)
+      : concludeRunningAggregateCheck({ ...input, existing: owner })
+        .catch((error: unknown) => unconcludedCheck(owner.name, error)),
+  ]);
+  return {
+    holder: "this-attempt",
+    concluded: axes.concluded + (aggregate === true ? 1 : 0),
+    failed: [...axes.failed, ...typeof aggregate === "object" ? [aggregate] : []],
+  };
+}
+
+async function concludeRunningAggregateCheck(input: {
+  readonly attempt: string | null;
+  readonly context: CheckTarget;
+  readonly existing: { readonly id: number; readonly name: string };
+  readonly message: string;
+  readonly octokit: OctokitClient;
+}): Promise<boolean> {
+  const { existing } = input;
+  await withOneRetry(() => input.octokit.rest.checks.update({
+    owner: input.context.owner,
+    repo: input.context.repo,
+    check_run_id: existing.id,
+    name: existing.name,
+    status: "completed",
+    conclusion: "action_required",
+    completed_at: new Date().toISOString(),
+    output: {
+      title: "Slop Sheriff: review incomplete",
+      summary: [
+        "Policy result: **REVIEW INCOMPLETE**",
+        "",
+        "No review verdict was published.",
+        "",
+        input.message,
+      ].join("\n").slice(0, 65_535),
+      ...input.attempt === null ? {} : { text: reviewAttemptMarker(input.attempt) },
+    },
+  }));
+  return true;
 }
 
 export async function publishBudgetExhaustedCheck(input: {
