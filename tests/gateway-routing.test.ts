@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from "bun:test";
 import { createGateway } from "@ai-sdk/gateway";
 import { generateText, streamText } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { gatewayRoutingRecord, reviewGatewayModel } from "../src/models/gateway-routing";
 import recorded from "./fixtures/gateway-routing-2026-11-30.json";
 
@@ -22,6 +23,39 @@ function streamed(gatewayMetadata: unknown): Response {
     { type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "OK" }, { type: "text-end", id: "t" },
     { type: "finish", finishReason: finish, usage, providerMetadata: { gateway: gatewayMetadata } },
   ]);
+}
+
+type StreamPart = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"] extends ReadableStream<infer Part> ? Part : never;
+
+// A model stream the test drives part by part, recording what the wrapper asks of it.
+function drivenStream() {
+  let controller!: ReadableStreamDefaultController<StreamPart>;
+  const observed = { pulls: 0, cancelled: undefined as unknown };
+  const stream = new ReadableStream<StreamPart>({
+    start(streamController) { controller = streamController; },
+    pull() { observed.pulls += 1; },
+    cancel(reason) { observed.cancelled = reason; },
+  }, { highWaterMark: 0 });
+  const model = reviewGatewayModel("openai/gpt-6.2-sol", () => new MockLanguageModelV4({ modelId: "openai/gpt-6.2-sol", doStream: async () => ({ stream }) }));
+  const open = async (abortSignal?: AbortSignal) => (await (model as unknown as MockLanguageModelV4).doStream({
+    prompt: [{ role: "user", content: [{ type: "text", text: "Reply." }] }], ...(abortSignal ? { abortSignal } : {}),
+  })).stream.getReader();
+  return { controller, observed, open };
+}
+
+const textPart: StreamPart = { type: "text-delta", id: "t", delta: "partial" };
+const finishPart = (gateway: unknown): StreamPart => ({
+  type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 2, text: 2, reasoning: undefined } },
+  providerMetadata: { gateway } as never,
+});
+
+async function drain(reader: ReadableStreamDefaultReader<StreamPart>): Promise<unknown> {
+  try {
+    while (!(await reader.read()).done) { /* keep reading */ }
+    return null;
+  } catch (error) {
+    return error;
+  }
 }
 
 let logged: unknown[] = [];
@@ -82,7 +116,7 @@ describe("Gateway routing log", () => {
     }]);
   });
 
-  test("logs a call every model failed with the Gateway's generation id and status, then rethrows", async () => {
+  test("logs a request the Gateway rejected with its generation id and status, then rethrows", async () => {
     const failed = () => Response.json({
       error: { type: "rate_limit_exceeded", message: "PRIVATE provider detail" }, generationId: "gen_failed",
     }, { status: 429 });
@@ -118,7 +152,7 @@ describe("Gateway routing log", () => {
     expect(logged).toEqual([]);
   });
 
-  test("logs a failed record when an open stream fails or ends without finishing", async () => {
+  test("logs a failed record when an open stream delivers an error part or ends without a finish part", async () => {
     const cases = [
       [sse([{ type: "error", error: { type: "overloaded_error" } }]), "unknown"],
       [sse([{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "partial" }]), "StreamEndedWithoutFinishError"],
@@ -163,5 +197,81 @@ describe("Gateway routing log", () => {
       ] });
     expect(gatewayRoutingRecord("openai/gpt-6.2-sol", { gateway: { cost: "0" } })).toBeNull();
     expect(gatewayRoutingRecord("openai/gpt-6.2-sol", undefined)).toBeNull();
+  });
+  test("logs a stream that rejects a read after it opened, and passes on the same error", async () => {
+    const { controller, open } = drivenStream();
+    const reader = await open();
+    controller.enqueue(textPart);
+    expect(await reader.read()).toEqual({ done: false, value: textPart });
+    const reset = new TypeError("terminated");
+    controller.error(reset);
+    expect(await drain(reader)).toBe(reset);
+    expect(logged).toEqual([{
+      event: "known-good-review.model.routing", generationId: null, requestedModel: "openai/gpt-6.2-sol",
+      outcome: "failed", error: "TypeError", statusCode: null,
+    }]);
+  });
+
+  test("logs a Gateway response body that fails after its first part", async () => {
+    const encoder = new TextEncoder();
+    let reads = 0;
+    const provider = gatewayResponding(() => new Response(new ReadableStream({
+      pull(body) {
+        reads += 1;
+        if (reads === 1) body.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "text-start", id: "t" })}\n\n`));
+        else body.error(new TypeError("terminated"));
+      },
+    }), { headers: { "content-type": "text/event-stream" } }));
+    const result = streamText({ model: reviewGatewayModel("openai/gpt-6.2-sol", provider), prompt: "Reply.", maxRetries: 0 });
+    // @ai-sdk/gateway reports the failed body as an APICallError, which the SDK throws to the stream's reader.
+    await expect((async () => { for await (const _part of result.fullStream) { /* consume */ } })())
+      .rejects.toThrow("Failed to process successful response");
+    expect(logged).toEqual([{
+      event: "known-good-review.model.routing", generationId: null, requestedModel: "openai/gpt-6.2-sol",
+      outcome: "failed", error: "AI_APICallError", statusCode: null,
+    }]);
+  });
+
+  test("logs no failure that arrives after the caller aborted an open stream", async () => {
+    const endings: ((controller: ReadableStreamDefaultController<StreamPart>) => void)[] = [
+      controller => controller.close(),
+      controller => { controller.enqueue({ type: "error", error: { type: "overloaded_error" } }); controller.close(); },
+      controller => controller.error(new DOMException("The operation was aborted.", "AbortError")),
+    ];
+    for (const end of endings) {
+      const { controller, open } = drivenStream();
+      const abort = new AbortController();
+      const reader = await open(abort.signal);
+      controller.enqueue(textPart);
+      await reader.read();
+      abort.abort();
+      end(controller);
+      await drain(reader);
+    }
+    expect(logged).toEqual([]);
+  });
+
+  test("logs a finish that arrives after an abort, because the Gateway served the call", async () => {
+    const { controller, open } = drivenStream();
+    const abort = new AbortController();
+    const reader = await open(abort.signal);
+    abort.abort();
+    controller.enqueue(finishPart(recorded.direct));
+    controller.close();
+    expect(await drain(reader)).toBeNull();
+    expect(logged).toMatchObject([{ outcome: "succeeded", servedModel: "openai/gpt-6.2-sol" }]);
+  });
+
+  test("passes the consumer's demand and cancellation through to the Gateway stream and logs nothing for a cancel", async () => {
+    const { controller, observed, open } = drivenStream();
+    const reader = await open();
+    expect(observed.pulls).toBe(0);
+    const first = reader.read();
+    expect(observed.pulls).toBe(1);
+    controller.enqueue(textPart);
+    expect(await first).toEqual({ done: false, value: textPart });
+    await reader.cancel("caller stopped");
+    expect(observed.cancelled).toBe("caller stopped");
+    expect(logged).toEqual([]);
   });
 });

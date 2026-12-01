@@ -146,27 +146,50 @@ export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
   async wrapStream({ doStream, model, params }) {
     const { stream, ...rest } = await Promise.resolve(doStream())
       .catch((error: unknown) => rethrowLogged(model.modelId, error, params.abortSignal));
-    // A stream can also fail after it opened: as an error part, or by ending
-    // without a finish part. A stream that errors or is aborted outright
-    // surfaces to Eve as a failed model call instead.
+    // A stream can also fail after it opened: as an error part, by ending
+    // without a finish part, or by rejecting a read. Each call logs at most one
+    // record. A failure after the caller aborted, and a stream the caller
+    // cancelled, log nothing. A finish part is logged even after an abort,
+    // because the Gateway did serve that call.
+    const reader = stream.getReader();
     let settled = false;
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      if (params.abortSignal?.aborted !== true) logFailure(model.modelId, error);
+    };
     return {
       ...rest,
-      stream: stream.pipeThrough(new TransformStream({
-        transform(part, controller) {
-          if (!settled && part.type === "finish") {
+      // Pull one part per read, so the consumer's backpressure reaches the
+      // Gateway stream as it did without the wrapper.
+      stream: new ReadableStream({
+        async pull(controller) {
+          let next: Awaited<ReturnType<typeof reader.read>>;
+          try {
+            next = await reader.read();
+          } catch (error) {
+            fail(error);
+            throw error;
+          }
+          if (next.done) {
+            fail(new StreamEndedWithoutFinishError());
+            controller.close();
+            return;
+          }
+          const part = next.value;
+          if (part.type === "finish" && !settled) {
             settled = true;
             logRouting(model.modelId, part.providerMetadata);
-          } else if (!settled && part.type === "error") {
-            settled = true;
-            logFailure(model.modelId, part.error);
+          } else if (part.type === "error") {
+            fail(part.error);
           }
           controller.enqueue(part);
         },
-        flush() {
-          if (!settled) logFailure(model.modelId, new StreamEndedWithoutFinishError());
+        cancel(reason) {
+          settled = true;
+          return reader.cancel(reason);
         },
-      })),
+      }, { highWaterMark: 0 }),
     };
   },
 };

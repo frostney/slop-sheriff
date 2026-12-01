@@ -306,17 +306,37 @@ record is logged at once with `actualModel` and `fallbackUsed` null, and it
 cannot be joined to a routing record either.
 
 Eve passes on only the Gateway's cost and generation id, so the agent wraps
-its Gateway model in `src/models/gateway-routing.ts`. Each call logs
-`known-good-review.model.routing` with the same `generationId`: the requested
-and served model, the final provider, and every model and provider attempt
-with its status code. A call that every model failed logs the error class,
-status code and generation id instead, and a call its caller aborted logs
-nothing. Provider error text is never logged.
+its Gateway model in `src/models/gateway-routing.ts`, which logs at most one
+`known-good-review.model.routing` record per call. A call the Gateway answered
+with routing metadata logs `outcome: "succeeded"`: the requested and served
+model, the final provider, and every model and provider attempt with its
+status code and success, each of which may be null when the Gateway leaves
+it out. A call whose response carries no routing metadata logs no success
+record. A failed call logs `outcome: "failed"` with the error class, and with
+a status code and generation id only when the Gateway returned an error
+response. That covers a request the Gateway rejected, which includes, but is
+not only, every model in the chain failing, and a stream that failed after
+it opened: an error part, a rejected read or an end without a finish part.
+The failed record does not say which of these it was beyond its error class.
+A failure after the caller aborted, and a stream the caller cancelled, log
+nothing; a finish that arrives after an abort is still logged, because the
+Gateway served that call. Provider error text is never logged.
+A routing record joins its `model.completed` record only through a non-null
+`generationId` both carry. Where they disagree on `fallbackUsed`, the routing
+record's is the one to use: it compares the served model with the first
+model the Gateway tried, under the Gateway's own name for it, while
+`model.completed` compares the lookup's model id with the configured id as
+written, so a configured alias the Gateway renames can read there as a
+fallback.
 The wrapper leaves the Gateway request unchanged while routing sets
 `gateway.caching: "auto"` itself, which Eve adds only to model id strings, and
 while every configured `-thinking` id is an exact slug in Eve's model catalog.
-For a `-thinking` id without one, Eve would send a string as the base model,
-while the wrapped model sends the id as configured. The wrapper
+For a `-thinking` id whose exact slug the catalog lacks, Eve would send a
+model id string with the `-thinking` suffix removed, while the wrapped model
+sends the id as configured. `tests/model-routing-sdk.test.ts` checks Eve's
+preparation of the selection (catalog resolution, safety identifier and
+caching) for both forms and compares the Gateway requests they produce; it
+does not run a whole Eve session. The wrapper
 does change Eve's `$eve.model` run attribute to `gateway/<model id>`.
 
 The application uses Eve's native root input quota: 40,000,000 provider-reported
