@@ -38,6 +38,8 @@ interface CheckRun {
   readonly id: number;
   readonly headSha?: string;
   readonly name: string;
+  /** Names the pull request the run belongs to; defaults to PR 7's. */
+  readonly external_id?: string;
   status: string;
   conclusion: string | null;
   output?: { readonly title?: string; readonly summary?: string; readonly text?: string } | undefined;
@@ -86,8 +88,9 @@ function fakeGitHub(
         if (method === "GET" && listed) {
           const name = url.searchParams.get("check_name");
           const matching = runs.filter((run) =>
-            run.name === name && (run.headSha ?? "head") === listed[1]);
-          return Response.json({ total_count: matching.length, check_runs: matching });
+            run.name === name && (run.headSha ?? "head") === listed[1])
+            .map((run) => ({ external_id: `${run.name}:7:${run.headSha ?? "head"}`, ...run }));
+          return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching }), "url", { value: url.href });
         }
         const update = url.pathname.match(/^\/repos\/acme\/widget\/check-runs\/(\d+)$/);
         if (method === "PATCH" && update) {
@@ -117,7 +120,7 @@ const target = {
   headSha: "head",
   installationId: 1,
   owner: "acme",
-  pullRequest: null as number | null,
+  pullRequest: 7 as number | null,
   repo: "widget",
   reviewAttempt: "delivery-1",
 };
@@ -385,7 +388,7 @@ test("a first review that fails with no review state yet is recorded as failed",
     event: recordedFailure,
     octokitFor: () => octokit,
     postComment: async (body) => { comments.push(body); },
-    target: { ...target, pullRequest: 7 },
+    target,
   });
   expect(stateComments).toHaveLength(1);
   const recorded = decodeReviewState(stateComments[0]!.body);
@@ -407,7 +410,7 @@ test("a late failure on a head the pull request has left names that commit and o
     event: recordedFailure,
     octokitFor: () => octokit,
     postComment: async (body) => { comments.push(body); },
-    target: { ...target, headSha: "0123456789abcdef0123", pullRequest: 7 },
+    target: { ...target, headSha: "0123456789abcdef0123" },
   });
   expect(newer.every((run) => run.status === "in_progress")).toBe(true);
   // The old checks are concluded with the diagnosis only, no rerun command.
@@ -435,7 +438,7 @@ test("a verdict published against another base does not stand in for the current
     event: recordedFailure,
     octokitFor: () => octokit,
     postComment: async (body) => { comments.push(body); },
-    target: { ...target, pullRequest: 7 },
+    target,
   });
   expect(comments).toEqual([failedSessionReason(recordedFailure)]);
 });
@@ -448,7 +451,7 @@ test("a failure on a draft pull request does not offer a rerun the draft would c
     event: recordedFailure,
     octokitFor: () => octokit,
     postComment: async (body) => { comments.push(body); },
-    target: { ...target, pullRequest: 7 },
+    target,
   });
   expect(runs.every((run) => run.status === "completed")).toBe(true);
   expect(comments[0]).toContain("is a draft");
@@ -464,7 +467,7 @@ test("an existing review state that does not decode is left for recovery, not ov
     event: recordedFailure,
     octokitFor: () => octokit,
     postComment: async () => {},
-    target: { ...target, pullRequest: 7 },
+    target,
   });
   expect(stateComments).toEqual([unreadable]);
 });
@@ -484,7 +487,7 @@ test("a failed rerun on a head with a published verdict points to that verdict i
     event: recordedFailure,
     octokitFor: () => octokit,
     postComment: async (body) => { comments.push(body); },
-    target: { ...target, pullRequest: 7 },
+    target,
   });
   expect(runs.every((run) => run.status === "completed" && run.conclusion === "action_required")).toBe(true);
   expect(stateComments[0]!.body).toBe(before);
@@ -507,7 +510,7 @@ test("a failed initial review is recorded as failed, so a later push waits for a
     event: recordedFailure,
     octokitFor: () => octokit,
     postComment: async () => {},
-    target: { ...target, pullRequest: 7 },
+    target,
   });
 
   const recorded = decodeReviewState(stateComments[0]!.body);
@@ -523,7 +526,7 @@ test("a failed initial review that was still debouncing on its head is recorded 
     event: recordedFailure,
     octokitFor: () => octokit,
     postComment: async () => {},
-    target: { ...target, pullRequest: 7 },
+    target,
   });
   expect(decodeReviewState(stateComments[0]!.body)).toMatchObject({ initialFullStatus: "failed" });
 });
@@ -560,7 +563,7 @@ test("the review state is left alone when another attempt holds the checks, the 
       event: recordedFailure,
       octokitFor: () => octokit,
       postComment: async () => {},
-      target: { ...target, headSha, pullRequest: 7 },
+      target: { ...target, headSha },
     });
     // No state comment was edited or appended.
     expect([name, stateComments]).toEqual([name, before]);
@@ -640,4 +643,23 @@ test("a failed session.ended reads as the failure the handler concludes, and a n
   expect(failedSessionEvent({ outcome: "failed" }, "s")).toEqual({
     code: "SESSION_FAILED", details: {}, message: "", sessionId: "s",
   });
+});
+
+test("a failed session with no pull request concludes nothing it cannot tell apart, and still posts its comment", async () => {
+  // Without the pull request, the head's runs could be another pull request's.
+  const runs = runningReviewChecks();
+  const { octokit, updates } = fakeGitHub(runs);
+  const comments: string[] = [];
+  let clients = 0;
+  await concludeFailedSession({
+    event: recordedFailure,
+    octokitFor: () => { clients += 1; return octokit; },
+    postComment: async (body) => { comments.push(body); },
+    target: { ...target, pullRequest: null },
+  });
+  // The handler stops before it reads any check, so no run can be mistaken for its own.
+  expect(clients).toBe(0);
+  expect(updates).toEqual([]);
+  expect(runs.every((run) => run.status === "in_progress")).toBe(true);
+  expect(comments).toEqual([failedSessionReason(recordedFailure)]);
 });

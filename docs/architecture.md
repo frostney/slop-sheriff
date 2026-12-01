@@ -23,9 +23,12 @@ flowchart LR
 The native Eve GitHub route remains the only inbound webhook path. A thin route
 decorator recognizes GitHub App installation lifecycle payloads, verifies them
 with Eve's existing Connect OIDC verifier, and sends cleanup admission directly
-to Convex. Every other request is delegated unchanged to Eve, which creates one
-durable session per PR conversation, checks out the current PR without exposing
-the installation token, and uses `steer` to cancel stale turns.
+to Convex. Every other request is delegated unchanged to Eve, which keeps one
+conversation address per PR and uses `steer` to cancel stale turns. An accepted
+full or delta review starts a fresh session at that address; a review-control
+response continues the current one (`withFreshReviewSessions`). The
+channel turns off Eve's own checkout; the review's trusted preparation checks
+out the pinned revisions (see [Sandbox and telemetry](#sandbox-and-telemetry)).
 
 The official Chat SDK GitHub adapter is instantiated with the same Connect
 connector and a webhook-specific installation ID. This application uses its
@@ -269,8 +272,14 @@ reply on its original inline thread, which is then resolved; it is never
 reposted. Replacement threads are submitted and the Check and state artifact
 are made durable before old threads are retired. Retirement failures are
 reported as cleanup telemetry and retried by later publication without
-invalidating the new artifact. Check lookup is scoped to the current head and
-fixed aggregate and axis names.
+invalidating the new artifact. Check lookup is scoped to the current head, the
+fixed aggregate and axis names, and the pull request that each run's external
+id names. Check runs belong to a commit, so pull requests that share a head
+commit each open, conclude and publish only their own runs. Lookup lists all
+runs (`filter=all`), because GitHub's default listing keeps only the most
+recently completed run of each name on a commit. This scoping changes only
+Slop Sheriff's own lookups and writes; it does not change how GitHub displays
+checks or evaluates required checks.
 
 State uses a single comment when it fits, gzip when necessary, then immutable
 digest-addressed parts when compressed state needs multiple comments. Parts must
@@ -314,10 +323,16 @@ lane checkpoints; token-limit failures remain ineligible.
 
 Reviews run in Vercel Sandboxes that allow only GitHub domains and deny private
 network ranges. GitHub checkout authentication stays in the firewall; no token
-is placed in the sandbox. A deployed runtime starts every review sandbox from
-the template snapshot `eve build` recorded and never rebuilds a missing one, so
-the template is created with no snapshot expiration, while review sessions are
-created with 30 days after a snapshot's last use, Vercel's documented default.
+is placed in the sandbox. The GitHub channel replaces Eve's default turn
+checkout with a handler that does nothing, because that checkout opens the
+sandbox to every host and brokers the installation token for every github.com
+path. The review's own checkout brokers the token only for the pull request's
+repository, only while it fetches, and then restores the GitHub-only policy.
+
+A deployed runtime starts every review sandbox from the template snapshot
+`eve build` recorded and never rebuilds a missing one, so the template is
+created with no snapshot expiration, while review sessions keep Vercel's default
+of 30 days after a snapshot's last use.
 
 Eve stops an idle session's sandbox by itself, and ending a session deletes its
 sandbox. A new review dispatch ends the pull request's earlier session first,

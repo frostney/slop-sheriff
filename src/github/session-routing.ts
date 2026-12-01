@@ -58,10 +58,11 @@ export function reviewAttemptFromState(state: unknown): string | null {
  * Pins the fresh review session's channel state to the review it was accepted
  * for: the head its checks were created on, and the attempt (the dispatch's
  * GitHub delivery id) that owns those checks. Eve seeds a comment-triggered
- * session with no head and fills it in only after a successful sandbox
- * checkout, and a pull-request event carries the webhook's head. The failure
- * handler needs both even when the session dies before checkout, and the
- * checkout then uses that exact commit. Eve merges this state into the
+ * session with no head, and a pull-request event carries the webhook's head.
+ * The channel replaces Eve's turn checkout, which used to fill the head in, so
+ * this pinning is the only source of it; the failure handler needs both. A
+ * comment session that is not a review dispatch keeps no head, and owns no
+ * checks for the failure handler to settle. Eve merges this state into the
  * session's channel state and keeps fields it does not know.
  */
 export function withAcceptedReviewState<TState>(

@@ -276,7 +276,8 @@ rows. Each job targets its original repository record; an 11-minute watchdog
 retries abandoned cleanup without touching a replacement record.
 
 Do not add a second Chat SDK webhook route. The decorated Eve route owns inbound
-verification, lifecycle cleanup, durable PR sessions, checkout, and steering.
+verification, lifecycle cleanup, durable PR sessions, and steering. The review's
+trusted preparation owns the checkout; the channel replaces Eve's turn checkout.
 The Chat SDK adapter is the typed outbound publication boundary for Check Runs,
 the result summary, inline finding threads, and installation-access API reads.
 
