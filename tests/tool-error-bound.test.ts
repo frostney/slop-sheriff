@@ -135,19 +135,27 @@ describe("tool error bound", () => {
     const raw: unknown[] = [];
     await generateText({ model: scriptedModel(steps, raw), tools: { review_lane_checkpoint: checkpointTool }, prompt: "Write.", stopWhen: isStepCount(2) });
     const full = firstToolError(raw[1]);
-    const diagnostic = full.slice(full.lastIndexOf("\nError message: "));
+    // The SDK renders the echo as the serialized value then ".", so the
+    // diagnostic is what follows it, found without the bound's marker search.
+    const echoed = `AI_InvalidToolInputError: Invalid input for tool review_lane_checkpoint: AI_TypeValidationError: Type validation failed: Value: ${JSON.stringify(JSON.parse(input))}.`;
+    expect(full.startsWith(echoed)).toBeTrue();
+    const diagnostic = full.slice(echoed.length);
+    expect(diagnostic).toStartWith("\nError message: ");
     expect(full.length).toBeGreaterThan(4_000);
     expect(diagnostic).toContain("axis");
 
     const prompts: unknown[] = [];
     const scripted = scriptedModel(steps, prompts);
-    await streamText({
+    const result = streamText({
       model: reviewGatewayModel("openai/gpt-6.2-sol", () => scripted),
       tools: { review_lane_checkpoint: checkpointTool }, prompt: "Write.", stopWhen: isStepCount(2),
-    }).text;
+    });
+    await result.text;
     const bounded = firstToolError(prompts[1]);
     expect(bounded.length).toBeLessThan(full.length);
     expect(bounded.endsWith(diagnostic)).toBeTrue();
+    // The stored conversation keeps the full error.
+    expect(storedToolError((await result.steps)[0]?.response.messages)).toBe(full);
     // Input that parses stays whole in the model's own call, which is sent unchanged.
     expect(firstToolCall(prompts[1])).toEqual(JSON.parse(input));
   });
@@ -197,7 +205,26 @@ describe("tool error bound", () => {
         { type: "tool-result" as const, toolCallId: "p", toolName: "web_search", output: { type: "error-text" as const, value: echo } },
       ] },
     ];
+    const before = structuredClone(prompt);
     expect(boundToolErrors(prompt)).toBe(prompt);
+    // Nothing was changed in place either.
+    expect(prompt).toEqual(before);
+  });
+
+  test("counts both limits in UTF-16 code units, as JavaScript string length does", () => {
+    const emoji = "\u{1F600}";
+    // 4,001 code units but 4,000 code points: over the threshold, so the echo is cut.
+    const overThreshold = `${parseEcho}${"t".repeat(3_000)}${emoji}${"t".repeat(4_001 - parseEcho.length - 3_002 - 120)}\nError message: ${"d".repeat(120 - 16)}`;
+    expect(overThreshold.length).toBe(4_001);
+    expect([...overThreshold].length).toBe(4_000);
+    expect(boundToolErrorText(overThreshold)).toContain("characters of this tool error omitted");
+    // A 16,001-unit diagnostic of 16,000 code points: over the limit, so its middle is cut.
+    const diagnostic = `\nError message: ${"d".repeat(10_000)}${emoji}${"d".repeat(16_001 - 16 - 10_002)}`;
+    expect(diagnostic.length).toBe(16_001);
+    expect([...diagnostic].length).toBe(16_000);
+    const cut = boundToolErrorText(`${parseEcho}${"t".repeat(5_000)}${diagnostic}`);
+    expect(cut).not.toEndWith(diagnostic);
+    expect(cut.endsWith(diagnostic.slice(-3_000))).toBeTrue();
   });
 
   test("bounds the recorded 28 Nov echo to its start, end and diagnostic", () => {
