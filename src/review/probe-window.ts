@@ -31,6 +31,6 @@ export function assertReviewWorkflowWindow(input: {
   readonly stepIndex: number;
 }): void {
   if (coordinatorReviewWindowClosed(input)) {
-    throw new Error("The coordinator review window is complete; further workflow dispatch is forbidden");
+    throw new Error("The coordinator review window is complete; further workflow dispatch, delegation and waiting are forbidden");
   }
 }
