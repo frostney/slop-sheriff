@@ -1,4 +1,5 @@
 import type { Octokit } from "@octokit/rest";
+import { reviewAppId } from "./app-identity";
 import { isReviewBotComment } from "./comment-identity";
 import { parsePullRequestFiles } from "./inbound";
 import type { ReviewConfig } from "../config/review-config";
@@ -304,7 +305,8 @@ export function checkRunPullRequest(externalId: string | null | undefined): numb
  * first. Check runs live on a commit, and pull requests can share a head
  * commit, so a run is only this pull request's when its external id names it.
  * `filter=all` also lists completed runs that a newer completion on the same
- * commit, such as another pull request's, would otherwise hide.
+ * commit, such as another pull request's, would otherwise hide. Another App
+ * can publish a run with the same name, so only this App's runs count.
  */
 export async function reviewCheckRuns(
   octokit: OctokitClient,
@@ -312,6 +314,7 @@ export async function reviewCheckRuns(
   name = checkName,
 ) {
   const names = [...new Set([name, name.replace(/^slop-sheriff(?= \/|$)/, legacyCheckName)])];
+  const appId = await reviewAppId();
   const listed = await Promise.all(names.map((check_name) =>
     octokit.paginate(octokit.rest.checks.listForRef, {
       owner: context.owner,
@@ -323,7 +326,8 @@ export async function reviewCheckRuns(
     })));
   return listed.flat()
     .filter((check) =>
-      names.includes(check.name) && checkRunPullRequest(check.external_id) === context.pullRequest)
+      (appId === null || check.app?.id === appId) && names.includes(check.name) &&
+      checkRunPullRequest(check.external_id) === context.pullRequest)
     .sort((left, right) => right.id - left.id);
 }
 

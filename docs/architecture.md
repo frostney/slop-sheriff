@@ -263,7 +263,12 @@ fixed aggregate and axis names, and the pull request that each run's external
 id names. Check runs belong to a commit, so pull requests that share a head
 commit each open, conclude and publish only their own runs. Lookup lists all
 runs (`filter=all`), because GitHub's default listing keeps only the most
-recently completed run of each name on a commit. This scoping changes only
+recently completed run of each name on a commit. Any GitHub App can publish a
+run with the same name, so only runs whose `app.id` is this deployment's App,
+as the Vercel Connect connector reports it, count; the id, unlike the slug,
+survives a rename. If the connector's metadata cannot be read, or reports no
+App id, the lookup logs `known-good-review.app_identity.unavailable` and counts
+runs by name and pull request only, as before. This scoping changes only
 Slop Sheriff's own lookups and writes; it does not change how GitHub displays
 checks or evaluates required checks.
 

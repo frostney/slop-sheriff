@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { fixtureAppId } from "./preload";
 import { Octokit } from "@octokit/rest";
 import {
   axisCheckName,
@@ -40,6 +41,8 @@ interface CheckRun {
   status: string;
   conclusion: string | null;
   output?: { readonly title?: string; readonly summary?: string; readonly text?: string } | undefined;
+  /** The App that published the run; defaults to this deployment's. */
+  readonly app?: { readonly id: number };
 }
 
 const botUser = { id: 123, login: reviewBotLogin, type: "Bot" };
@@ -87,7 +90,7 @@ function fakeGitHub(
           const matching = runs.filter((run) =>
             run.name === name && (run.headSha ?? "head") === listed[1])
             .map((run) => ({ external_id: `${run.name}:7:${run.headSha ?? "head"}`, ...run }));
-          return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching }), "url", { value: url.href });
+          return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching.map((run) => ({ app: { id: fixtureAppId }, ...run })) }), "url", { value: url.href });
         }
         const update = url.pathname.match(/^\/repos\/acme\/widget\/check-runs\/(\d+)$/);
         if (method === "PATCH" && update) {
@@ -374,6 +377,32 @@ test("a published review is left as it is", async () => {
   expect(comments).toEqual([failedSessionReason(recordedFailure, "verdict-published")]);
   expect(comments[0]).toContain("already published");
   expect(requestsManualFullReview(comments[0] ?? "")).toBe(false);
+});
+
+test("another App's newer run with the same name and pull request is never taken for this review's", async () => {
+  // Another App installed on the repository publishes a completed
+  // `slop-sheriff` run on the same head, newer than this review's own.
+  const runs: CheckRun[] = [
+    ...runningReviewChecks(),
+    {
+      id: 900, name: checkName, status: "completed", conclusion: "success",
+      output: { text: attemptText("delivery-other") }, app: { id: 99 },
+    },
+  ];
+  const { octokit, updates } = fakeGitHub(runs);
+  const comments: string[] = [];
+  await concludeFailedSession({
+    event: recordedFailure,
+    octokitFor: () => octokit,
+    postComment: async (body) => { comments.push(body); },
+    target,
+  });
+  // This review's own checks are concluded and the comment offers a rerun,
+  // instead of pointing at a verdict that is not this App's.
+  expect(updates.map((update) => update.id).sort((a, b) => a - b))
+    .toEqual(runs.filter((run) => run.app === undefined).map((run) => run.id));
+  expect(runs.find((run) => run.id === 900)).toMatchObject({ status: "completed", conclusion: "success" });
+  expect(comments).toEqual([failedSessionReason(recordedFailure)]);
 });
 
 test("a first review that fails with no review state yet is recorded as failed", async () => {

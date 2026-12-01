@@ -1,4 +1,5 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
+import { fixtureAppId } from "./preload";
 import { Octokit } from "@octokit/rest";
 import { defaultGitHubAuth, githubChannel, type GitHubInboundContext } from "eve/channels/github";
 import { axisCheckName, checkName } from "../src/github/publication";
@@ -48,7 +49,7 @@ const octokit = new Octokit({
       if (method === "GET" && url.pathname === "/repos/acme/widget/commits/accepted/check-runs") {
         const name = url.searchParams.get("check_name");
         const matching = runs.filter((run) => run.name === name);
-        return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching }), "url", { value: url.href });
+        return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching.map((run) => ({ app: { id: fixtureAppId }, ...run })) }), "url", { value: url.href });
       }
       const update = url.pathname.match(/^\/repos\/acme\/widget\/check-runs\/(\d+)$/);
       if (method === "PATCH" && update) {
@@ -136,7 +137,7 @@ async function pullRequestEight(url: URL, method: string, init?: RequestInit): P
     }
     const matching = eight.runs.filter((run) => run.name === url.searchParams.get("check_name"));
     // Octokit's paginator reads the response URL.
-    return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching }), "url", { value: url.href });
+    return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching.map((run) => ({ app: { id: fixtureAppId }, ...run })) }), "url", { value: url.href });
   }
   const update = path.match(/^\/repos\/acme\/widget\/check-runs\/(8\d{2})$/);
   if (method === "PATCH" && update) {
