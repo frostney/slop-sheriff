@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RuntimeSandboxSession } from "eve/sandbox";
+import type { VercelSandboxSession } from "eve/sandbox/vercel";
 import { prepareReviewEvidence } from "../src/review/prepare-review-evidence";
 import { readReviewEvidenceManifest, readReviewEvidencePatch } from "../src/review/evidence-bundle";
 import { prepareExactHeadGitHubEvidence } from "../src/review/github-evidence";
@@ -84,7 +84,7 @@ test("prepares real Git patches for literal paths and trusted-base attributes", 
       pullRequest: 61, baseSha, headSha, patchFingerprint: "a".repeat(64),
     };
     const ledger = await prepareReviewEvidence(
-      runtime as unknown as RuntimeSandboxSession, trusted,
+      runtime as unknown as VercelSandboxSession, trusted,
       paths.map((path) => ({ path, status: "modified" })), {
         planKind: "full", config: parseReviewConfig(null),
         workspaceDependencies: {
@@ -125,7 +125,7 @@ test("prepares real Git patches for literal paths and trusted-base attributes", 
     }
     // Reusing the prepared snapshot must not fetch, probe, or regenerate it.
     const unexpectedCollection = async (): Promise<never> => { throw new Error("Prepared evidence was recollected"); };
-    expect(await prepareReviewEvidence(runtime as unknown as RuntimeSandboxSession, trusted,
+    expect(await prepareReviewEvidence(runtime as unknown as VercelSandboxSession, trusted,
       paths.map((path) => ({ path, status: "modified" })), {
         planKind: "full", config: parseReviewConfig(null),
         collectMemory: unexpectedCollection, collectGitHubEvidence: unexpectedCollection,

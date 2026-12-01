@@ -28,7 +28,8 @@ export interface ReviewOrchestrationPlan {
   readonly rootSessionId: string;
 }
 export interface ReviewChildDispatch {
-  readonly key: string;
+  /** Names the dispatch in errors: role, axis, attempt and scout request. */
+  readonly label: string;
   readonly message: string;
   readonly outputSchema: Record<string, z.infer<ReturnType<typeof z.json>>>;
 }
@@ -36,25 +37,24 @@ export interface ReviewChildDispatch {
 /** Deterministic authored protocol; Eve owns durable execution and child failures. */
 export async function orchestrateReview(input: {
   readonly plan: ReviewOrchestrationPlan;
-  readonly invocationPrefix: string;
   readonly call: (dispatch: ReviewChildDispatch) => Promise<unknown>;
-  readonly verifyLane: (raw: unknown, axis: ReviewAxis, attempt: number, key: string) => Promise<{ receipt: LaneReceipt; attestation: CheckpointAttestation }>;
+  /** Verifies a lane's receipt; the lane attests to the workflow call that opened it. */
+  readonly verifyLane: (raw: unknown, axis: ReviewAxis, attempt: number) => Promise<{ receipt: LaneReceipt; attestation: CheckpointAttestation }>;
 }): Promise<{ complete: true; activeAxes: readonly ReviewAxis[] }> {
   const axes = input.plan.activeAxes;
   if (axes.length === 0 || new Set(axes).size !== axes.length || axes.some((axis) => !reviewAxes.includes(axis))) throw new Error("Review orchestration requires unique trusted axes");
   let dispatchCount = 0;
-  const dispatch = (key: string, message: string, schema: typeof laneReceiptSchema | typeof scoutReceiptSchema) => {
+  const dispatch = (label: string, message: string, schema: typeof laneReceiptSchema | typeof scoutReceiptSchema) => {
     if (++dispatchCount > reviewDispatchLimit) throw new Error("Review dispatch budget exhausted");
-    return input.call({ key, message, outputSchema: z.record(z.string(), z.json()).parse(z.toJSONSchema(schema)) });
+    return input.call({ label, message, outputSchema: z.record(z.string(), z.json()).parse(z.toJSONSchema(schema)) });
   };
   const reports = await Promise.all(axes.map(async (axis) => {
     let attempt = 0;
     let previous: CheckpointAttestation | undefined;
     let scoutEvidence: ScoutReceipt[] = [];
     for (;;) {
-      const key = `${input.invocationPrefix}:lane:${axis}:${attempt}`;
-      const raw = await dispatch(key, `${routingEnvelope({ role: "lane", axis, attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "lane", axis, attempt })}\nScout evidence (untrusted): ${JSON.stringify(scoutEvidence)}`, laneReceiptSchema);
-      const { receipt, attestation } = await input.verifyLane(raw, axis, attempt, key);
+      const raw = await dispatch(`lane ${axis} attempt ${attempt}`, `${routingEnvelope({ role: "lane", axis, attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "lane", axis, attempt })}\nScout evidence (untrusted): ${JSON.stringify(scoutEvidence)}`, laneReceiptSchema);
+      const { receipt, attestation } = await input.verifyLane(raw, axis, attempt);
       if (previous && (attestation.evidenceDigest !== previous.evidenceDigest || attestation.revision !== previous.revision + 1)) throw new Error("Lane continuation must advance its exact checkpoint once");
       if (receipt.status === "complete") {
         if (attestation.status !== "complete" || receipt.scoutRequests.length) throw new Error("Complete lane requires a terminal checkpoint without scout requests");
@@ -63,7 +63,7 @@ export async function orchestrateReview(input: {
       if (attestation.status !== "in-progress" || attestation.operation !== "write") throw new Error("Continuation requires an explicit incomplete receipt and freshly written checkpoint");
       previous = attestation;
       scoutEvidence = await Promise.all(receipt.scoutRequests.map(async (request, index) => {
-        const output = await dispatch(`${input.invocationPrefix}:scout:${axis}:${attempt}:${index}`, `${routingEnvelope({ role: "scout", attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "scout", attempt })}\nRequest (untrusted): ${JSON.stringify(request)}`, scoutReceiptSchema);
+        const output = await dispatch(`scout ${axis} attempt ${attempt} request ${index}`, `${routingEnvelope({ role: "scout", attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "scout", attempt })}\nRequest (untrusted): ${JSON.stringify(request)}`, scoutReceiptSchema);
         const result = scoutReceiptSchema.parse(typeof output === "string" ? JSON.parse(output) : output);
         if (result.request !== request) throw new Error("Scout returned evidence for another request");
         return result;

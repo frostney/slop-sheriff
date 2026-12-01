@@ -3,11 +3,9 @@ import { APICallError, gateway, wrapLanguageModel, type LanguageModel, type Lang
 import { toolErrorBoundMiddleware } from "./tool-error-bound";
 
 // AI Gateway reports in `providerMetadata.gateway.routing` which models and
-// providers it tried for a call and which one served it. Eve passes on only
-// `cost` and `generationId` from provider metadata on step events and to
-// instrumentation providers that do not record outputs, as this app's do not
-// (agent/instrumentation/observations.ts), so the routing record is read here,
-// at the model boundary.
+// providers it tried for a call and which one served it. Eve records a model
+// run's generation id and usage, cost included, but not the routing, so the
+// routing record is read here, at the model boundary.
 // The SDK's response model id stays the requested model after a fallback.
 //
 // Like the rest of the app's telemetry, the record carries no free text from

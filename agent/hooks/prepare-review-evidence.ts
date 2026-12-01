@@ -1,6 +1,7 @@
 import { getReviewEvidenceSandbox } from "../lib/evidence-sandbox";
 import { defineHook } from "eve/hooks";
 import { toolResultFrom } from "eve/tools";
+import { call } from "eve/events";
 import { z } from "zod";
 import { parseReviewConfig } from "../../src/config/review-config";
 import { githubAdapter } from "../../src/github/chat-adapter";
@@ -18,8 +19,8 @@ const reviewPlanSchema = z.object({ kind: z.enum(["full", "delta"]) });
 
 export default defineHook({
   events: {
-    async "action.result"(event, ctx) {
-      const verified = toolResultFrom(event.data.result, verifyReviewHeadTool);
+    async "call.settled"(event, ctx) {
+      const verified = toolResultFrom(call(ctx.view, event.data.callId), verifyReviewHeadTool);
       if (!verified?.output.valid || ctx.session.parent) return;
       const trusted = trustedGitHubContext(ctx.session.auth.current);
       if (!trusted.repositoryDatabaseId) {

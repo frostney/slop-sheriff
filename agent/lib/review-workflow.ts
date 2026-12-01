@@ -30,3 +30,4 @@ export function verifyReviewLaneReceipt(input: {
   z.string().regex(/^[a-f0-9]{64}$/).parse(attestation.evidenceDigest);
   return { receipt, attestation };
 }
+

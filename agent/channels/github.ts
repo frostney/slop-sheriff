@@ -52,7 +52,7 @@ import {
   reviewAttemptFromState,
   withFreshReviewSessions,
 } from "../../src/github/session-routing";
-import { concludeFailedSession } from "../../src/github/session-failure";
+import { concludeFailedSession, failedSessionEvent } from "../../src/github/session-failure";
 import { publishPendingReview, StaleRetryError } from "../lib/publish-review";
 import { currentReviewReportState } from "../lib/review-report";
 
@@ -406,17 +406,9 @@ async function dispatchReview(input: {
       ...repositoryDetails,
       reviewFiles: [],
     });
-    return {
-      auth,
-      title: `${plan} ${input.ctx.repository.fullName}#${pullRequestNumber}`,
-      context: [
-        `<known-good-review-dispatch>${JSON.stringify({
-          operation: plan,
-          reason:
-            plan === "cleanup" ? "pull request closed or merged" : "pull request is draft",
-        })}</known-good-review-dispatch>`,
-      ],
-    };
+    // The session routing ends the pull request's session from the plan alone,
+    // with no turn, so the dispatch carries nothing for a model to read.
+    return { auth };
   }
 
   const [configSource, state, patchFiles] = await Promise.all([
@@ -745,6 +737,52 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
 }
 
 const { credentials: githubCredentials, api: githubApi } = connectedGitHubChannel(githubConnector);
+
+/** The channel's event handlers, which replace Eve's defaults for these keys. */
+export const githubChannelEvents = {
+  // Replaces Eve's default turn checkout, which opens the sandbox to every
+  // host and attaches the installation token to every github.com request,
+  // and never resets that policy. The review checks out its exact revisions
+  // itself, under a policy scoped to this repository's git paths
+  // (`prepareReviewWorkspace`), so nothing here may touch the sandbox.
+  "turn.started": () => {},
+  // Check Runs, the result summary, and inline finding threads are the
+  // product surface. Suppress the ordinary model reply so one turn cannot
+  // create a second review surface.
+  "content.completed": () => {},
+  // A review asks no person anything: its tools never ask for approval, and
+  // a budget prompt is cancelled as it opens (agent/hooks/telemetry.ts).
+  // Channel handlers run before hooks: Eve's default `committed` posts the
+  // prompt, and its `interaction.opened` posts sign-in challenges, which a
+  // review never needs. Both are silenced.
+  "interaction.opened": () => {},
+  committed: () => {},
+  // Replaces Eve's default failure comment for a failed session. A durable
+  // step that exhausts its retries ends the session as failed without a
+  // failed turn, so this is the only handler that sees it; it tries to
+  // conclude the running checks its review attempt owns, then posts the
+  // failure comment. A session that ends normally posts nothing.
+  "session.ended": async (event, ctx) => {
+    const failed = failedSessionEvent(event.data, ctx.session.id);
+    if (!failed) return;
+    const { state } = ctx.channel;
+    await concludeFailedSession({
+      event: failed,
+      octokitFor: (installationId) => githubAdapter(installationId).octokit,
+      postComment: (body) => ctx.channel.thread.post(body),
+      target: {
+        ...state,
+        pullRequest: state.pullRequestNumber ?? state.issueNumber,
+        reviewAttempt: reviewAttemptFromState(state),
+      },
+    });
+  },
+} satisfies NonNullable<Parameters<typeof githubChannel>[0]>["events"] & {
+  // Eve's GitHub channel installs `committed` from its shared defaults; its
+  // public event map does not list the key, so it is typed here.
+  readonly committed: () => void;
+};
+
 const channel = githubChannel({
   botName: "slop-sheriff",
   credentials: githubCredentials,
@@ -753,33 +791,7 @@ const channel = githubChannel({
   progress: { reactions: false },
   onPullRequest,
   onComment,
-  events: {
-    // Replaces Eve's default turn checkout, which opens the sandbox to every
-    // host and attaches the installation token to every github.com request,
-    // and never resets that policy. The review checks out its exact revisions
-    // itself, under a policy scoped to this repository's git paths
-    // (`prepareReviewWorkspace`), so nothing here may touch the sandbox.
-    "turn.started": () => {},
-    // Check Runs, the result summary, and inline finding threads are the
-    // product surface. Suppress the ordinary model reply so one turn cannot
-    // create a second review surface.
-    "message.completed": () => {},
-    // Replaces Eve's default failure comment. A durable step that exhausts
-    // its retries ends the session without `turn.failed`, so this is the
-    // only handler that sees it; it tries to conclude the running checks its
-    // review attempt owns, then posts the failure comment.
-    "session.failed": (event, channel) =>
-      concludeFailedSession({
-        event,
-        octokitFor: (installationId) => githubAdapter(installationId).octokit,
-        postComment: (body) => channel.thread.post(body),
-        target: {
-          ...channel.state,
-          pullRequest: channel.state.pullRequestNumber ?? channel.state.issueNumber,
-          reviewAttempt: reviewAttemptFromState(channel.state),
-        },
-      }),
-  },
+  events: githubChannelEvents,
 });
 
 const githubRoute = channel.routes.find(

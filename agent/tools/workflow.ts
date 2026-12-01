@@ -1,6 +1,7 @@
 import { defineWorkflowTool, toolOutput, type WorkflowToolContext } from "eve/tools";
-import { createHook, FatalError, getWorkflowMetadata } from "workflow";
+import { FatalError } from "eve/workflow";
 import { orchestrateReview, reviewWorkflowInputSchema, type ReviewOrchestrationPlan } from "../../src/review/orchestration";
+import { claimReviewOrchestration, dispatchReviewChild } from "../lib/review-dispatch";
 import { reviewOrchestrationPlan, verifyReviewLaneReceipt } from "../lib/review-workflow";
 import type { ReviewAxis } from "../../src/review/axes";
 
@@ -9,16 +10,12 @@ export default defineWorkflowTool({
   inputSchema: reviewWorkflowInputSchema,
   async execute({ context }, ctx) {
     "use workflow";
-    if (ctx.session.parent) throw new FatalError("Only the review coordinator can orchestrate lanes");
-    using lock = createHook({ token: `known-good-review:orchestration:${ctx.session.id}` });
-    if (await lock.getConflict()) throw new FatalError("Another workflow owns this review orchestration");
+    using _lock = await claimReviewOrchestration(ctx);
     const plan = await readPlan(ctx, context);
-    const runId = getWorkflowMetadata().workflowRunId;
-    if (typeof runId !== "string") throw new FatalError("Workflow run identity is unavailable");
     return await orchestrateReview({
-      plan, invocationPrefix: runId,
-      call: (dispatch) => ctx.agent({ ...dispatch, target: "agent" }),
-      verifyLane: (raw, axis, attempt, key) => verifyLane(ctx, plan, raw, axis, attempt, key),
+      plan,
+      call: (dispatch) => dispatchReviewChild(ctx, dispatch),
+      verifyLane: (raw, axis, attempt) => verifyLane(ctx, plan, raw, axis, attempt),
     });
   },
   toModelOutput: toolOutput.json,
@@ -29,10 +26,12 @@ async function readPlan(ctx: WorkflowToolContext, context: string) {
   return reviewOrchestrationPlan(ctx, context);
 }
 
-async function verifyLane(ctx: WorkflowToolContext, plan: ReviewOrchestrationPlan, raw: unknown, axis: ReviewAxis, attempt: number, key: string) {
+// Every child this call opens names the call as its parent, so the call id is
+// the invocation the lane attests to; axis and attempt tell dispatches apart.
+async function verifyLane(ctx: WorkflowToolContext, plan: ReviewOrchestrationPlan, raw: unknown, axis: ReviewAxis, attempt: number) {
   "use step";
   try {
-    return verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: `${ctx.callId}:${key}`, plan, secret: process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY });
+    return verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: ctx.callId, plan, secret: process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY });
   } catch (error) {
     throw new FatalError(error instanceof Error ? error.message : "Invalid review lane receipt");
   }

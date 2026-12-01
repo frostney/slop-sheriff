@@ -22,8 +22,7 @@ parallel for the same event.
 ```mermaid
 flowchart TD
   E["Pull request event"] --> D{"Draft or closed?"}
-  D -->|"Draft"| C["Cancel queued or active review"]
-  D -->|"Closed or merged"| X["Remove workspace and stop sandbox"]
+  D -->|"Draft, closed or merged"| C["End the session: stop the review, delete its sandbox"]
   D -->|"Reviewable"| B{"Completed baseline?"}
   B -->|"No, first review"| F["Full review once"]
   B -->|"Baseline lost"| L["Fail closed; wait for authorized manual full"]
@@ -183,17 +182,18 @@ another model call.
 The publication tool accepts no report or target from the model. It loads only
 the application-staged report after exact review identity validation.
 
-Telemetry uses Eve's experimental instrumentation providers with input and
-output capture disabled for every audience. Native model-call identities join
-usage and Gateway metadata in durable session state. Session hooks own accounting,
-Gateway reconciliation, publication, and recovery; they retain protocol usage
-when a provider cannot record an observation. Cache-inclusive SDK totals and
-Gateway-native accounting categories remain separate.
+Telemetry reads Eve's session events and session view: each model run's
+requested model, usage and Gateway generation, joined with the route it served.
+OpenTelemetry traces keep input and output capture disabled for every audience.
+Session hooks own accounting, Gateway reconciliation, publication, and recovery.
+Cache-inclusive SDK totals and Gateway-native accounting categories remain
+separate.
 
 ## Local development
 
-Requirements are Bun 1.4.2 and the runtime prerequisites selected by Eve's
-local sandbox backend. The project intentionally uses Bun for installs, scripts,
+Requirements are Bun 1.4.2, and Vercel credentials for the review sandbox
+(`vercel link`, then `vercel env pull`): reviews run in Vercel Sandbox locally
+too. The project intentionally uses Bun for installs, scripts,
 tests, and builds. Node 24 remains the deployment engine because that is the
 current Eve/Vercel runtime contract. Only the latest stable Bun release is
 supported, currently pinned in `packageManager`; CI reads that same pin.
@@ -219,14 +219,11 @@ worker consumption, stable common-work reuse, tokens, costs, finding
 transitions, publication attempts, and recovery work. Its performance values
 are measurements only and cannot stop, shorten, accept, or reject a review.
 
-The production sandbox has GitHub-only egress, no repository credentials, and
-one persistent Eve sandbox per PR session. Eve stops compute after each turn
-while retaining the filesystem for later deltas. Close/merge cleanup removes
-the inspected workspace and review evidence before stopping it, and reports
-deletion failures instead of claiming success. Physical retention after stop is
-owned by Vercel Sandbox; Eve's public runtime handle deliberately exposes
-`stop()`, not a provider sandbox identifier that application code could safely
-delete.
+The production sandbox has GitHub-only egress and no repository credentials.
+Each review runs in its own session and sandbox: a new review ends the pull
+request's earlier session, and closing, merging or drafting the pull request
+ends its session, which deletes its sandbox. Eve stops an idle sandbox by
+itself.
 
 ## External setup
 

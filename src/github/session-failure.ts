@@ -7,12 +7,35 @@ import {
   type UnconcludedCheck,
 } from "./publication";
 
-/** The `session.failed` event data Eve passes to a channel. */
+/** What failed in a session, from Eve's `session.ended` event (see failedSessionEvent). */
 export interface FailedSessionEvent {
   readonly code: string;
   readonly details?: unknown;
   readonly message: string;
   readonly sessionId: string;
+}
+
+/**
+ * The failure a `session.ended` event records, in the shape the handler and
+ * its recorded production replay use, or `null` when the session ended
+ * without failing.
+ */
+export function failedSessionEvent(
+  data: {
+    readonly outcome: string;
+    readonly error?: { readonly code: string; readonly message: string; readonly id?: string };
+  },
+  sessionId: string,
+): FailedSessionEvent | null {
+  if (data.outcome !== "failed") return null;
+  const error = data.error ?? { code: "SESSION_FAILED", message: "" };
+  return {
+    code: error.code,
+    // Eve records the error class as its code; the comment names it from there.
+    details: error.id === undefined ? {} : { errorId: error.id },
+    message: error.message,
+    sessionId,
+  };
 }
 
 /** The persisted GitHub channel state of the failed session. */
@@ -90,9 +113,9 @@ export function failedSessionDiagnosis(event: FailedSessionEvent): string {
 }
 
 /**
- * Eve emits `session.failed` without `turn.failed` when a durable step
- * exhausts its retries, so the telemetry hook that concludes checks on
- * `turn.failed` never runs. This channel handler closes the gap: it tries to
+ * When a durable step exhausts its retries, Eve ends the session as failed
+ * without a failed turn, so the telemetry hook that concludes checks when a
+ * turn fails never runs. This channel handler closes the gap: it tries to
  * conclude every review check the session's attempt still owns on its head,
  * records a failed initial review as the turn-failure path does, logs any
  * update GitHub rejects, and then posts the failure comment either way.

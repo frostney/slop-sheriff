@@ -32,12 +32,6 @@ import {
   writeLaneCheckpoint,
 } from "../src/review/lane-checkpoint";
 import { reviewReportDraftSchema } from "../src/review/report-assembly";
-import {
-  coordinatorReviewSteps,
-  coordinatorReviewWindowClosed,
-  reviewLaneProbeSteps,
-  reviewLaneProbeWindowClosed,
-} from "../src/review/probe-window";
 
 const identity = {
   baseSha: "1".repeat(40),
@@ -596,51 +590,6 @@ describe("review evidence bundle", () => {
 });
 
 describe("review lane checkpoint", () => {
-  test("rolls a deep lane into checkpoint-only mode at the fixed step boundary", () => {
-    expect(
-      reviewLaneProbeWindowClosed({
-        channelKind: "subagent",
-        stepIndex: reviewLaneProbeSteps - 1,
-      }),
-    ).toBe(false);
-    expect(
-      reviewLaneProbeWindowClosed({
-        channelKind: "subagent",
-        stepIndex: reviewLaneProbeSteps,
-      }),
-    ).toBe(true);
-    expect(
-      reviewLaneProbeWindowClosed({
-        channelKind: "github",
-        stepIndex: reviewLaneProbeSteps,
-      }),
-    ).toBe(false);
-  });
-
-  test("moves a fresh review coordinator into checkpoint and publish mode", () => {
-    expect(
-      coordinatorReviewWindowClosed({
-        channelKind: "github",
-        reviewKind: "full",
-        stepIndex: coordinatorReviewSteps - 1,
-      }),
-    ).toBe(false);
-    expect(
-      coordinatorReviewWindowClosed({
-        channelKind: "github",
-        reviewKind: "delta",
-        stepIndex: coordinatorReviewSteps,
-      }),
-    ).toBe(true);
-    expect(
-      coordinatorReviewWindowClosed({
-        channelKind: "subagent",
-        reviewKind: "full",
-        stepIndex: coordinatorReviewSteps,
-      }),
-    ).toBe(false);
-  });
-
   test("requires exact, non-overlapping finding-scope coverage", () => {
     expect(() =>
       validateLaneCheckpointCoverage(

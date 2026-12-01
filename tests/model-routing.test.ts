@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { currentReviewRoute, requireReviewLane, reviewRouteState } from "../agent/lib/review-route";
 import type { ReviewRoute } from "../src/models/routing";
 import type { ModelMessage } from "ai";
-import type { InstrumentationStepStartedEventInput } from "eve/instrumentation";
+import type { InstrumentationModelStartedInput } from "eve/instrumentation";
 import instrumentation from "../agent/instrumentation/routing";
 import {
   routingAttribute,
@@ -128,7 +128,7 @@ describe("dynamic Eve model routing", () => {
         session: { auth: { current: { attributes: { [routingAttribute]: config } } } },
         channel: { kind: "subagent" },
         modelInput: { messages: childMessage(routingEnvelope({ role: "lane", axis: "deduplication", attempt })) },
-      } as unknown as InstrumentationStepStartedEventInput;
+      } as unknown as InstrumentationModelStartedInput;
       expect(instrumentation.runtimeContext?.(event))
         .toMatchObject({
           "review.requested_model": "moonshotai/kimi-k3",

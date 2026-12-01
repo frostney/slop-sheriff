@@ -1,7 +1,9 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { fixtureAppId } from "./preload";
 import { Octokit } from "@octokit/rest";
-import { defaultGitHubAuth, githubChannel, type GitHubInboundContext } from "eve/channels/github";
+import { defaultGitHubAuth, type GitHubInboundContext } from "eve/channels/github";
+// Eve's own default GitHub channel events, which the channel overrides key by key.
+import { createDefaultEvents } from "../node_modules/eve/dist/src/public/channels/github/defaults.js";
 import { axisCheckName, checkName } from "../src/github/publication";
 import { reviewAxes } from "../src/review/axes";
 import { effectivePatchFingerprint } from "../src/review/effective-patch";
@@ -15,14 +17,12 @@ import { reviewBotLogin } from "../src/github/comment-identity";
 import { decodeReviewState, encodeReviewState } from "../src/github/review-state";
 import * as chatAdapter from "../src/github/chat-adapter";
 import * as connectChannel from "../src/github/connect-channel";
-import { ContextContainer, contextStorage } from "./fixtures/eve-context";
-import { SandboxKey, SessionKey } from "../node_modules/eve/dist/src/context/keys.js";
 
 // Exercise the production channel module: only Vercel Connect credentials and
 // the installation Octokit are replaced, so the tests fail if the channel stops
-// registering `session.failed`, stops reading the attempt from its state, stops
-// routing `@slop-sheriff continue` to the publication-only retry, or stops
-// replacing Eve's turn checkout (`turn.started`).
+// registering its failed-session handler, stops reading the attempt from its
+// state, stops routing `@slop-sheriff continue` to the publication-only retry,
+// or stops replacing Eve's turn checkout (`turn.started`).
 
 interface Run {
   readonly id: number;
@@ -183,7 +183,7 @@ afterAll(() => {
   installation.mockRestore();
 });
 
-const { default: channel } = await import("../agent/channels/github");
+const { default: channel, githubChannelEvents } = await import("../agent/channels/github");
 
 type Adapter = Record<string, unknown> & {
   createAdapterContext(input: { state: unknown; ctx: unknown; session: unknown }): unknown;
@@ -242,16 +242,25 @@ test("the registered channel handler concludes the failed attempt's checks from 
     baseline: null, updatedAt: "2026-11-25T10:00:00.000Z",
   }) });
 
-  const handler = adapter["session.failed"];
-  expect(typeof handler).toBe("function");
-  await (handler as (data: unknown, context: unknown) => Promise<void>)(
+  // A durable step that exhausts its retries ends the session as failed.
+  // Eve registers the channel's handler on its adapter; the handler itself
+  // runs with the channel context the adapter builds from the session state.
+  expect(typeof adapter["session.ended"]).toBe("function");
+  const channelContext = adapter.createAdapterContext({ state, ctx: undefined, session: { id: "wrun_test" } });
+  await githubChannelEvents["session.ended"](
     {
-      code: "FatalError",
-      details: { errorId: "a24f285c", name: "FatalError" },
-      message: "Step failed after 3 retries",
-      sessionId: "wrun_test",
-    },
-    adapter.createAdapterContext({ state, ctx: undefined, session: undefined }),
+      type: "session.ended",
+      data: {
+        outcome: "failed",
+        error: { code: "FatalError", message: "Step failed after 3 retries", id: "a24f285c" },
+      },
+    } as Parameters<typeof githubChannelEvents["session.ended"]>[0],
+    { channel: channelContext, session: { id: "wrun_test" } } as unknown as Parameters<typeof githubChannelEvents["session.ended"]>[1],
+  );
+  // A session that ends normally posts nothing and touches no check.
+  await githubChannelEvents["session.ended"](
+    { type: "session.ended", data: { outcome: "completed" } } as Parameters<typeof githubChannelEvents["session.ended"]>[0],
+    { channel: channelContext, session: { id: "wrun_test" } } as unknown as Parameters<typeof githubChannelEvents["session.ended"]>[1],
   );
 
   expect(runs.map((run) => [run.status, run.conclusion])).toEqual(
@@ -472,7 +481,11 @@ test("a failed `@slop-sheriff continue` offers another only while the checks sti
   expect(reply).not.toContain("another model-free retry");
 });
 
-/** A session sandbox that records every call a channel event makes on it, acquiring it included. */
+/**
+ * A turn's context with a session sandbox that records every call a channel
+ * event makes on it, acquiring it included. Eve 1.x dispatches channel events
+ * through session internals, so the handlers run directly against it.
+ */
 function recordingTurnContext() {
   const calls: unknown[][] = [];
   const record = (name: string, result?: unknown) => async (...args: unknown[]) => {
@@ -495,10 +508,6 @@ function recordingTurnContext() {
     writeBinaryFile: record("writeBinaryFile"),
     writeFile: record("writeFile"),
   };
-  const context = new ContextContainer();
-  context.set(SessionKey, { sessionId: "wrun_turn", auth: null, turn: null, parent: undefined } as never);
-  // Acquiring or stopping the session's sandbox is recorded too.
-  context.set(SandboxKey, { get: record("getSandbox", sandbox), stop: record("stopSandbox") } as never);
   const state = {
     baseRef: "main", baseSha: "b".repeat(40), checkoutPath: null as string | null, conversationKind: "pull_request",
     defaultBranch: "main", headRef: "feature", headSha: "a".repeat(40), installationId: 1, issueNumber: 7,
@@ -506,15 +515,17 @@ function recordingTurnContext() {
     reviewCommentId: null, reviewThreadRootCommentId: null, triggeringCommentId: null,
     triggeringUserLogin: "maintainer",
   };
-  async function startTurn(target: Adapter): Promise<void> {
-    const handler = target["turn.started"];
+  const ctx = {
+    channel: { state, thread: { react: record("react"), post: record("post") } },
+    session: { id: "wrun_turn" },
+    getSandbox: record("getSandbox", sandbox),
+  };
+  async function startTurn(handler: unknown): Promise<void> {
     expect(typeof handler).toBe("function");
-    await contextStorage.run(context, async () => {
-      await (handler as (data: unknown, context: unknown) => Promise<void> | void)(
-        { turnId: "turn_1" },
-        target.createAdapterContext({ state, ctx: undefined, session: undefined }),
-      );
-    });
+    await (handler as (event: unknown, context: unknown) => Promise<void> | void)(
+      { type: "turn.started", data: { turnId: "turn_1" } },
+      ctx,
+    );
   }
   return { calls, state, startTurn };
 }
@@ -524,16 +535,17 @@ test("Eve's default turn.started checks the repository out under a policy open t
   // while Eve's checkout, the policy and the git work, runs from `turn.started`.
   // If Eve moves either out of it, this fails.
   const turn = recordingTurnContext();
-  const plain = githubChannel({
+  const defaults = createDefaultEvents({
     credentials: { installationToken: async () => "installation-token", webhookVerifier: async () => true },
     progress: { reactions: false },
-  }) as unknown as { readonly adapter: Adapter };
-  await turn.startTurn(plain.adapter);
+  });
+  await turn.startTurn(defaults["turn.started"]);
   expect(turn.calls.filter(([name]) => name === "setNetworkPolicy")).toEqual([["setNetworkPolicy", expect.objectContaining({
     allow: expect.objectContaining({ "*": [] }),
   })]]);
   const commands = turn.calls.filter(([name]) => name === "run").map(([, input]) => (input as { readonly command: string }).command);
-  // Any spelling of the fetch and the checkout, `git -C <dir> ...` included.
+  // Matches `git`, an optional `-C <dir>`, options without values, then the
+  // subcommand. Another spelling fails the canary, which then needs a look.
   expect(commands.some((command) => /\bgit\b(?:\s+-C\s+\S+)?(?:\s+-\S+)*\s+fetch\b/.test(command))).toBe(true);
   expect(commands.some((command) => /\bgit\b(?:\s+-C\s+\S+)?(?:\s+-\S+)*\s+checkout\b/.test(command))).toBe(true);
   expect(turn.state.checkoutPath).toBe("/workspace");
@@ -543,7 +555,7 @@ test("the channel's turn.started leaves the review sandbox and its network polic
   // The channel's own handler must never reach the sandbox: the review's
   // scoped checkout is the only code that changes its network policy.
   const turn = recordingTurnContext();
-  await turn.startTurn(adapter);
+  await turn.startTurn(githubChannelEvents["turn.started"]);
   expect(turn.calls).toEqual([]);
   expect(turn.state.checkoutPath).toBeNull();
 });

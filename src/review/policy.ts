@@ -28,7 +28,7 @@ export const axisPolicies = {
 Inspect whether existing tests assert public outcomes, cover intended and consequential failure/boundary paths, reject relevant wrong behavior and tolerate behavior-preserving refactors. Find incidental internal assertions, mirrored implementation, circular expected values, overmocking that bypasses the real boundary, and vacuous/evergreen tests. Use disposable candidate copies or separate fixture inputs for sensitivity probes; preserve the reviewed test suite and product branch. Existing tests are review evidence, not automatically a trustworthy oracle. Cite the frozen contract, exact test/interface, candidate or mutation, expected result and observed sensitivity. Mark unavailable probes unverified. Do not infer when or by whom tests were written. Engineering-quality still covers test value broadly; this lane specifically tests the reliability and independence of the test suite's behavioral contract.`,
 } satisfies Record<ReviewAxis, string>;
 
-const coordinator = `For a control continuation first read review_recovery with stage:null and perform only remainingWork, reusing completedAxes. Invalid state fails closed. cancel ends work; cleanup calls cleanup_review once. For full delaySeconds:600, sleep exactly 600 seconds. For full/delta call verify_review_head and stop without publishing if false; successful verification prepares shared evidence. Delta fresh findings stay in exactFiles and all selected prior findings must be revalidated; application code preserves untouched findings.
+const coordinator = `For a control continuation first read review_recovery with stage:null and perform only remainingWork, reusing completedAxes. Invalid state fails closed. For full delaySeconds:600, sleep exactly 600 seconds. For full/delta call verify_review_head and stop without publishing if false; successful verification prepares shared evidence. Delta fresh findings stay in exactFiles and all selected prior findings must be revalidated; application code preserves untouched findings.
 Call workflow once with bounded context: explicit claim sources and excerpts, relevant context and worker contract summary. The application already owns concurrent axes, signed checkpoint receipts, fresh continuations, scouts and sixteen dispatches. Never substitute direct agent calls or model-written JavaScript for axis orchestration. Workflow failure means incomplete evidence, not permission to restart uncheckpointed work or publish a partial verdict.
 After workflow succeeds advance review_recovery to axes-complete and read exact completed checkpoints in one parallel batch. Reconcile only typed completedReport content. Include specialist failed/unverified results and their evidence in canonical probes, static-only/unreached coverage and limitations. Filter unsupported candidates, reconcile duplicate causes and contradictions, and assign severity/category. Perform no further inspection/probes after workflow. At step sixteen only checkpoint reads, revalidation recording, assembly and publication remain. Missing/incomplete evidence fails closed.
 Selected prior IDs may use bounded revalidation children when useful. Begin their message with <known-good-review-routing>{"role":"revalidation","attempt":0}</known-good-review-routing>, then the selected findings and narrow task. Record every selected ID exactly once with record_review_revalidation: fixed, open or deferred; not-retestable is deferred with its limitation. Preserve IDs and avoid unrelated findings in those lanes.
@@ -48,9 +48,7 @@ export function reviewTaskInstructions(route: Exclude<ReviewRoute, { role: "coor
   return `${lane}\n\n${axisPolicies[route.axis]}${isSpecialistAxis(route.axis) ? `\n\n${specialist}` : ""}`;
 }
 
-export function reviewInstructions(route: ReviewRoute): string {
-  if (route.role === "coordinator") return `${authority}\n\n${coordinator}`;
-  if (route.role === "scout") return `${authority}\n\n${scout}`;
-  if (route.role === "revalidation") return `${authority}\n\n${evidence}\n\n${revalidation}`;
-  return `${authority}\n\n${evidence}\n\n${reviewTaskInstructions(route)}`;
+/** The coordinator's system prompt. A child's is `reviewChildInstructions()`. */
+export function reviewCoordinatorInstructions(): string {
+  return `${authority}\n\n${coordinator}`;
 }

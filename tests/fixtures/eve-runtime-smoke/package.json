@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "eve": "0.52.5"
+    "eve": "1.6.1"
   }
 }

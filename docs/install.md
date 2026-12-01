@@ -58,8 +58,8 @@ needs its own `AI_GATEWAY_API_KEY` in the Convex production environment.
 ## 3. Provision your GitHub App through Connect
 
 Use the Vercel CLI's Connect flow from the linked checkout. Pick a unique App
-name belonging to your deployment. This is the provisioning surface used by
-installed Eve 0.52.5, without replacing Slop Sheriff's authored GitHub channel.
+name belonging to your deployment. This is the provisioning surface Eve uses,
+without replacing Slop Sheriff's authored GitHub channel.
 Do not run `eve add channel/github` or its setup-only continuation in this
 checkout: the generic setup writes `agent/channels/github.ts`.
 
