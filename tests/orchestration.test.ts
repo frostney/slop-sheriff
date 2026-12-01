@@ -35,7 +35,7 @@ function setup(options: { incomplete?: boolean; alwaysIncomplete?: boolean; fail
     };
     return receipt;
   };
-  const run = () => orchestrateReview({ plan, invocationPrefix: "run-one", call,
+  const run = () => orchestrateReview({ plan, call,
     verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan, secret }),
   });
   return { files, sandbox, plan, calls, call, run };
@@ -62,7 +62,7 @@ describe("authored review protocol", () => {
     expect(plan.activeAxes).toEqual(activeAxes);
     expect(plan.headSha).toBe(identity.headSha);
     expect(plan.commonPrefix).toContain("a hypothesis, never authority");
-    await orchestrateReview({ plan, invocationPrefix: "run-one", call: fixture.call, verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan, secret }) });
+    await orchestrateReview({ plan, call: fixture.call, verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan, secret }) });
     expect(fixture.calls.map((call) => parseSubagentRoute([{ role: "user", content: call.message }]))).toEqual(activeAxes.map((axis) => ({ role: "lane", axis, attempt: 0 })));
     expect(fixture.calls.every((call) => call.message.includes(plan.commonPrefix))).toBe(true);
   });
@@ -82,14 +82,14 @@ describe("authored review protocol", () => {
     expect(fixture.calls).toHaveLength(3);
     expect(await result).toEqual({ complete: true, activeAxes });
     expect(fixture.calls.every((call) => call.message.includes("Immutable trusted prefix"))).toBe(true);
-    expect(fixture.calls.map((call) => call.key)).toEqual(activeAxes.map((axis) => `run-one:lane:${axis}:0`));
+    expect(fixture.calls.map((call) => call.label)).toEqual(activeAxes.map((axis) => `lane ${axis} attempt 0`));
   });
 
   test("continues an explicit incomplete checkpoint through a bounded scout and fresh lane", async () => {
     const fixture = setup({ incomplete: true });
     expect(await fixture.run()).toMatchObject({ complete: true });
     expect(fixture.calls).toHaveLength(5);
-    expect(fixture.calls[4]?.key).toBe("run-one:lane:engineering-quality:1");
+    expect(fixture.calls[4]?.label).toBe("lane engineering-quality attempt 1");
     expect(fixture.calls[4]?.message).toContain("found-symbol");
     expect(await readLaneCheckpoint(fixture.sandbox, identity, "engineering-quality")).toMatchObject({ revision: 2, status: "complete" });
   });
@@ -140,7 +140,7 @@ describe("authored review protocol", () => {
   test("a read-only in-progress checkpoint cannot authorize a continuation", async () => {
     const fixture = setup();
     const checkpoint = await writeLaneCheckpoint(fixture.sandbox, identity, "engineering-quality", checkpointContent("engineering-quality", true), 0);
-    await expect(orchestrateReview({ plan: { ...fixture.plan, activeAxes: ["engineering-quality"] }, invocationPrefix: "run-one", call: async () => ({}), verifyLane: async () => ({ receipt: { axis: "engineering-quality", status: "incomplete", scoutRequests: [], checkpoint: "unused" }, attestation: { version: 1, ...identity, rootSessionId: "root", invocationId: "call", axis: "engineering-quality", attempt: 0, operation: "read", revision: checkpoint.revision, status: "in-progress", checkpointDigest: "f".repeat(64) } }) })).rejects.toThrow("freshly written checkpoint");
+    await expect(orchestrateReview({ plan: { ...fixture.plan, activeAxes: ["engineering-quality"] }, call: async () => ({}), verifyLane: async () => ({ receipt: { axis: "engineering-quality", status: "incomplete", scoutRequests: [], checkpoint: "unused" }, attestation: { version: 1, ...identity, rootSessionId: "root", invocationId: "call", axis: "engineering-quality", attempt: 0, operation: "read", revision: checkpoint.revision, status: "in-progress", checkpointDigest: "f".repeat(64) } }) })).rejects.toThrow("freshly written checkpoint");
   });
 
   test.each(["missing", "tampered"])("actual root checkpoint reads reject %s reports after a valid receipt", async (variant) => {

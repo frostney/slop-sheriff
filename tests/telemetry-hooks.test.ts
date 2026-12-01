@@ -7,6 +7,9 @@ import type { HookContext } from "eve/hooks";
 import { ContextContainer, contextStorage, deserializeContext, serializeContext } from "./fixtures/eve-context";
 import { RecordedSession, type RecordedEvent } from "./fixtures/v27-session";
 import { reviewRouteState } from "../agent/lib/review-route";
+import { ownBudgetPrompt } from "../src/review/execution-budget";
+// Eve's own builder for a session's budget prompt.
+import { createSessionLimitContinuationRequest } from "../node_modules/eve/dist/src/harness/hitl/budget-request.js";
 import { turnModelCalls } from "../agent/lib/model-runs";
 import telemetry from "../agent/hooks/telemetry";
 import { reviewGatewayModel } from "../src/models/gateway-routing";
@@ -123,6 +126,9 @@ test("a compaction summary inside a turn is logged as compaction and does not co
       { telemetryId: "run_1", stepIndex: 1, phase: "compaction" },
       { telemetryId: "run_2", stepIndex: 1, phase: "fresh-axes" },
     ]);
+    // The turn's budget record counts its two steps, and the summary's tokens.
+    const budgets = logged.filter((record) => record.event === "known-good-review.budget.completed");
+    expect(budgets).toEqual([expect.objectContaining({ modelSteps: 2, compactionSummaries: 1, inputTokens: 30, outputTokens: 3 })]);
   } finally {
     restore();
   }
@@ -254,6 +260,36 @@ test("an over-budget review cancels the prompt as it opens and publishes the bud
     adapter.mockRestore();
     errors.mockRestore();
   }
+});
+
+test("a paused review whose budget prompt went unanswered is cancelled, and a relayed one is left to the child", async () => {
+  // Eve does not rerun hooks for an event saved before an interruption, so the
+  // prompt can open without this hook seeing it; the pause still stops it.
+  const session = new RecordedSession();
+  const reasons: (string | undefined)[] = [];
+  const hook = (await import(`../agent/hooks/telemetry.ts?${"paused"}`)).default as Hook;
+  const ctx = () => session.context({
+    sessionId: "paused-session", channelKind: "channel:github", cancel: (reason) => { reasons.push(reason); },
+  });
+  // Eve's own names: a relayed prompt keeps the child's.
+  const own = createSessionLimitContinuationRequest({ sessionId: "paused-session", turnSequence: 0, windowIndex: 0 });
+  const relayed = createSessionLimitContinuationRequest({ sessionId: "child-session", turnSequence: 0, windowIndex: 0 });
+  await contextStorage.run(new ContextContainer(), async () => {
+    await record(hook, session, ctx, "turn.started", { turnId: "turn_0", cause: {}, follows: null }, { turnId: "turn_0" });
+    session.record("interaction.opened", {
+      interactionId: relayed.interactionId, subject: { callId: "call_0" }, request: relayed.request,
+      origin: { sessionId: "child-session", interactionId: relayed.interactionId },
+    }, { turnId: "turn_0" });
+    await record(hook, session, ctx, "turn.paused", { turnId: "turn_0", awaiting: [{ interactionId: relayed.interactionId }] }, { turnId: "turn_0" });
+    expect(reasons).toEqual([]);
+    expect(ownBudgetPrompt(session.view, "paused-session")).toBe(false);
+    session.record("interaction.opened", {
+      interactionId: own.interactionId, subject: { turnId: "turn_0" }, request: own.request,
+    }, { turnId: "turn_0" });
+    expect(ownBudgetPrompt(session.view, "paused-session")).toBe(true);
+    await record(hook, session, ctx, "turn.paused", { turnId: "turn_0", awaiting: [{ interactionId: own.interactionId }] }, { turnId: "turn_0" });
+    expect(reasons).toEqual(["The review execution budget is exhausted."]);
+  });
 });
 
 test("names a resolved fallback's served model in both the routing and the completed record under one generation id", async () => {

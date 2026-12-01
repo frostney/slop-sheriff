@@ -1,7 +1,8 @@
 import type { TokenUsage } from "eve";
+import { openInteractions, type SessionView } from "eve/events";
 
 /** Output tokens one review session may generate before it stops. */
-export const reviewSessionOutputTokens = 512_000;
+const reviewSessionOutputTokens = 512_000;
 /** Eve's own default: new input tokens per usage window. */
 export const reviewSessionNewInputTokens = 40_000_000;
 
@@ -28,3 +29,13 @@ export const reviewExecutionRootBudget = {
   sessionUsage: ({ window }: { readonly total: TokenUsage; readonly window: TokenUsage }) =>
     exhaustedBudget(window) !== null,
 };
+
+/**
+ * Whether the session's own budget prompt is open. Eve names it after the
+ * session (`<sessionId>:<turn>:limit:…`); a prompt relayed from a child keeps
+ * the child's id.
+ */
+export function ownBudgetPrompt(view: SessionView, sessionId: string): boolean {
+  return openInteractions(view, { kind: "budget" })
+    .some((open) => open.interactionId.startsWith(`${sessionId}:`));
+}

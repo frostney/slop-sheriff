@@ -6,9 +6,14 @@ import { reviewSleepDefinition } from "../../../../../agent/lib/review-sleep";
 // fixture repeats the production body around the shared definition.
 export default defineWorkflowTool({
   ...reviewSleepDefinition,
-  async execute({ seconds }) {
+  async execute({ seconds }, { abortSignal }) {
     "use workflow";
-    await sleep(seconds * 1000);
-    return { waitedSeconds: seconds };
+    if (abortSignal.aborted) return { interrupted: true };
+    const interrupted = new Promise<"interrupted">((resolve) =>
+      abortSignal.addEventListener("abort", () => resolve("interrupted"), { once: true }));
+    const elapsed = sleep(Math.ceil(seconds * 1000)).then(() => "elapsed" as const);
+    return (await Promise.race([elapsed, interrupted])) === "elapsed"
+      ? { waitedSeconds: seconds }
+      : { interrupted: true };
   },
 });

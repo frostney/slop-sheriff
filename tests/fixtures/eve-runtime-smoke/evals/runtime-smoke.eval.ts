@@ -1,6 +1,6 @@
 import { defineEval } from "eve/evals";
 import { equals, includes } from "eve/evals/expect";
-import { calls, runs, type SessionView } from "eve/events";
+import { calls, openInteractions, runs, type SessionView } from "eve/events";
 
 type Turn = { readonly events: readonly { readonly type: string; readonly data?: unknown }[] };
 
@@ -61,6 +61,15 @@ export default defineEval({
     t.check(budget.reply, includes("BUDGET-RECONCILIATION-COMPLETE"));
     budget.calledTool("fixture_step", { count: 1 });
     budget.noFailedCalls();
+
+    // Past the budget, Eve opens a budget prompt; the review cancels it as it
+    // opens, so the turn ends cancelled with nothing left waiting on a person.
+    const exhausted = await t.send("KGR-EVAL-BUDGET-EXHAUSTED");
+    exhausted.event("interaction.opened", { count: 1, data: { request: { kind: "budget" } } });
+    exhausted.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
+    t.check(exhausted.status, equals("cancelled"));
+    t.check(openInteractions(exhausted.view).length, equals(0));
+    exhausted.calledTool("fixture_step", { count: 1 });
 
     const role = await t.send("KGR-EVAL-ROLE-ROOT");
     role.expectOk();

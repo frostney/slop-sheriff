@@ -1,7 +1,7 @@
 import { defineWorkflowTool, toolOutput, type WorkflowToolContext } from "eve/tools";
-import { createHook, FatalError, getWorkflowMetadata } from "eve/workflow";
+import { FatalError } from "eve/workflow";
 import { orchestrateReview, reviewWorkflowInputSchema, type ReviewOrchestrationPlan } from "../../src/review/orchestration";
-import { dispatchReviewChild } from "../lib/review-dispatch";
+import { claimReviewOrchestration, dispatchReviewChild } from "../lib/review-dispatch";
 import { reviewOrchestrationPlan, verifyReviewLaneReceipt } from "../lib/review-workflow";
 import type { ReviewAxis } from "../../src/review/axes";
 
@@ -10,14 +10,10 @@ export default defineWorkflowTool({
   inputSchema: reviewWorkflowInputSchema,
   async execute({ context }, ctx) {
     "use workflow";
-    if (ctx.session.parent) throw new FatalError("Only the review coordinator can orchestrate lanes");
-    using lock = createHook({ token: `known-good-review:orchestration:${ctx.session.id}` });
-    if (await lock.getConflict()) throw new FatalError("Another workflow owns this review orchestration");
+    using _lock = await claimReviewOrchestration(ctx);
     const plan = await readPlan(ctx, context);
-    const runId = getWorkflowMetadata().workflowRunId;
-    if (typeof runId !== "string") throw new FatalError("Workflow run identity is unavailable");
     return await orchestrateReview({
-      plan, invocationPrefix: runId,
+      plan,
       call: (dispatch) => dispatchReviewChild(ctx, dispatch),
       verifyLane: (raw, axis, attempt) => verifyLane(ctx, plan, raw, axis, attempt),
     });

@@ -22,8 +22,7 @@ parallel for the same event.
 ```mermaid
 flowchart TD
   E["Pull request event"] --> D{"Draft or closed?"}
-  D -->|"Draft"| C["End the session: stop the review, delete its sandbox"]
-  D -->|"Closed or merged"| X["End the session: stop the review, delete its sandbox"]
+  D -->|"Draft, closed or merged"| C["End the session: stop the review, delete its sandbox"]
   D -->|"Reviewable"| B{"Completed baseline?"}
   B -->|"No, first review"| F["Full review once"]
   B -->|"Baseline lost"| L["Fail closed; wait for authorized manual full"]

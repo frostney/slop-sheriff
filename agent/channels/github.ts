@@ -398,17 +398,9 @@ async function dispatchReview(input: {
       ...repositoryDetails,
       reviewFiles: [],
     });
-    return {
-      auth,
-      title: `${plan} ${input.ctx.repository.fullName}#${pullRequestNumber}`,
-      context: [
-        `<known-good-review-dispatch>${JSON.stringify({
-          operation: plan,
-          reason:
-            plan === "cleanup" ? "pull request closed or merged" : "pull request is draft",
-        })}</known-good-review-dispatch>`,
-      ],
-    };
+    // The session routing ends the pull request's session from the plan alone,
+    // with no turn, so the dispatch carries nothing for a model to read.
+    return { auth };
   }
 
   const [configSource, state, patchFiles] = await Promise.all([
@@ -720,9 +712,10 @@ export const githubChannelEvents = {
   // create a second review surface.
   "content.completed": () => {},
   // A review asks no person anything: its tools never ask for approval, and
-  // a budget prompt is cancelled as it opens (agent/hooks/telemetry.ts). Eve's
-  // defaults post a prompt from both events, before any hook runs, so both
-  // are silenced.
+  // a budget prompt is cancelled as it opens (agent/hooks/telemetry.ts).
+  // Channel handlers run before hooks: Eve's default `committed` posts the
+  // prompt, and its `interaction.opened` posts sign-in challenges, which a
+  // review never needs. Both are silenced.
   "interaction.opened": () => {},
   committed: () => {},
   // Replaces Eve's default failure comment for a failed session. A durable

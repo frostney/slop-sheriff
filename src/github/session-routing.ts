@@ -8,7 +8,7 @@ import { reviewContextAttributes } from "./trusted-context";
  * turn: the pull request closed or merged, or became a draft. Ending the
  * session stops a running review and deletes its sandbox, with no model call.
  */
-export function endsReviewSession(auth: SessionAuthContext | null): string | null {
+function endsReviewSession(auth: SessionAuthContext | null): string | null {
   const plan = auth?.attributes[reviewContextAttributes.plan];
   if (plan === "cleanup") return "pull request closed or merged";
   if (plan === "cancel") return "pull request is a draft";
@@ -99,7 +99,9 @@ async function endIfActive<TState>(
   try {
     return await source.end({ reason });
   } catch (error) {
-    if (error instanceof SessionNotActiveError) return null;
+    // `is` also matches a copy of the class from another bundle; a retryable
+    // `session_not_ready` is not "no session" and is left to the caller.
+    if (SessionNotActiveError.is(error) && error.code === "session_not_active") return null;
     throw error;
   }
 }

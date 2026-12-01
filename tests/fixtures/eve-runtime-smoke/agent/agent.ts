@@ -8,7 +8,7 @@ import {
 } from "eve/evals";
 import { routingEnvelope } from "../../../../src/models/routing";
 import { parseSubagentRoute } from "../../../../src/models/routing";
-import { reviewTaskInstructions } from "../../../../src/review/policy";
+import { reviewChildInstructions, reviewTaskInstructions } from "../../../../src/review/policy";
 import { recordReviewWindow } from "../../../../agent/lib/review-window";
 import { coordinatorChannelKind } from "../../../../src/review/probe-window";
 import productionAgent from "../../../../agent/agent";
@@ -37,8 +37,18 @@ function respond(request: MockModelRequest): MockModelResponse | string {
     return "BUDGET-RECONCILIATION-COMPLETE";
   }
 
+  if (prompt.includes("KGR-EVAL-BUDGET-EXHAUSTED")) {
+    // One root call past the output budget; the next call must never run.
+    if (hasToolResult(request, "fixture_step")) throw new Error("The review called the model again past its budget");
+    return { toolCalls: [{ name: "fixture_step", input: { marker: "routing" } }], usage: { inputTokens: 1_000, outputTokens: 600_000 } };
+  }
+
   if (prompt.includes("KGR-EVAL-ROLE-CHILD")) {
     if (!prompt.includes("Freeze these expectations before running the candidate") || system.includes("Call workflow once")) throw new Error("Specialist inherited the wrong role policy");
+    // Every child shares the one child policy; its task policy arrives once, in the message.
+    if (!system.includes(reviewChildInstructions()) || system.includes("Freeze these expectations before running the candidate")) {
+      throw new Error("A child's system prompt is not the shared child policy");
+    }
     return "ROLE-CHILD-COMPLETE";
   }
   if (prompt.includes("KGR-EVAL-ROLE-ROOT")) {

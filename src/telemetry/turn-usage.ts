@@ -1,7 +1,7 @@
 import { gatewayTelemetryIdentity, type PendingGatewayTelemetry } from './gateway-reconciliation';
 
 export type TurnUsageObservation = Pick<PendingGatewayTelemetry,
-  'eventId' | 'sessionId' | 'turnId' | 'stepIndex' | 'generationId' |
+  'eventId' | 'sessionId' | 'turnId' | 'stepIndex' | 'generationId' | 'phase' |
   'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'costUsd'>;
 
 export interface TurnUsageState {
@@ -40,8 +40,11 @@ export function summarizeTurnUsage(state: TurnUsageState) {
     }
     return total;
   };
+  // A compaction summary's tokens are spent, but it is not one of the turn's steps.
+  const summaries = state.observations.filter(observation => observation.phase === 'compaction').length;
   return {
-    modelSteps: state.observations.length,
+    modelSteps: state.observations.length - summaries,
+    compactionSummaries: summaries,
     inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'),
     cacheReadTokens: sum('cacheReadTokens'), cacheWriteTokens: sum('cacheWriteTokens'),
     sdkCostUsd: sum('costUsd'),

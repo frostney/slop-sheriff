@@ -4,7 +4,7 @@ export const coordinatorReviewSteps = 16;
 /** Eve's channel kind for the review coordinator, from `agent/channels/github.ts`. */
 export const coordinatorChannelKind = "channel:github";
 
-export function reviewLaneProbeWindowClosed(input: {
+function reviewLaneProbeWindowClosed(input: {
   readonly channelKind: string | undefined;
   readonly stepIndex: number;
 }): boolean {
@@ -15,7 +15,7 @@ export function reviewLaneProbeWindowClosed(input: {
   );
 }
 
-export function coordinatorReviewWindowClosed(input: {
+function coordinatorReviewWindowClosed(input: {
   readonly channelKind: string | undefined;
   readonly reviewKind: string | undefined;
   readonly stepIndex: number;
@@ -50,9 +50,10 @@ export function closedReviewWindow(input: {
  * changes, so the cached prompt prefix and the model's reasoning survive.
  *
  * Eve's approval policy cannot reach every tool: `web_search` runs at the
- * provider, and the catalog tools (`eve__skill`, `eve__search`, `eve__tool`)
- * are not gated. They stay usable after a window closes; skill loading reads
- * only the review policy, not repository material.
+ * provider, and the catalog tools `eve__skill` and `eve__search` are not gated.
+ * They stay usable after a window closes; skill loading reads only the review
+ * policy, not repository material. A call through `eve__tool` runs the policy
+ * of the tool it resolves to, so the window applies to it unchanged.
  */
 const inspectionTools: ReadonlySet<string> = new Set([
   "bash",
@@ -71,7 +72,6 @@ const inspectionTools: ReadonlySet<string> = new Set([
 export const ungatedTools: ReadonlySet<string> = new Set([
   "eve__search",
   "eve__skill",
-  "eve__tool",
   "web_search",
 ]);
 

@@ -25,7 +25,7 @@ import {
   type ReconciledGatewayTelemetry,
 } from "../../src/telemetry/gateway-reconciliation";
 import { ownsReviewLifecycle } from "../../src/review/execution-session";
-import { exhaustedBudget, reviewSessionNewInputTokens } from "../../src/review/execution-budget";
+import { exhaustedBudget, ownBudgetPrompt, reviewSessionNewInputTokens } from "../../src/review/execution-budget";
 import { readLaneCheckpoint } from "../../src/review/lane-checkpoint";
 import {
   advanceReviewRecovery,
@@ -415,6 +415,20 @@ function parsedPlan(
   }
 }
 
+/**
+ * A review never asks a person to continue past its budget: it stops and fails
+ * closed, as it did before Eve offered the prompt.
+ */
+function stopOverBudget(ctx: HookContext): void {
+  // Reviews never accept a continuation, so the window is the whole session.
+  const { total } = usage(ctx.view);
+  const exhausted = exhaustedBudget(total);
+  budgetExhausted.update(() => exhausted ?? {
+    axis: "input", usedTokens: total.inputTokens - total.cacheReadTokens, limit: reviewSessionNewInputTokens,
+  });
+  ctx.cancel("The review execution budget is exhausted.");
+}
+
 async function failTurn(
   ctx: HookContext,
   turnId: string,
@@ -571,19 +585,15 @@ export default defineHook({
       );
     },
     "interaction.opened"(event, ctx) {
-      // A review never asks a person to continue past its budget: it stops
-      // and fails closed, as it did before Eve offered the prompt. A prompt a
-      // child relayed is the child's own, which this hook cancels there.
+      // A prompt a child relayed is the child's own, which this hook cancels there.
       if (event.data.origin !== undefined) return;
-      const opened = interaction(ctx.view, event.data.interactionId);
-      if (opened?.request.kind !== "budget") return;
-      // Reviews never accept a continuation, so the window is the whole session.
-      const { total } = usage(ctx.view);
-      const exhausted = exhaustedBudget(total);
-      budgetExhausted.update(() => exhausted ?? {
-        axis: "input", usedTokens: total.inputTokens - total.cacheReadTokens, limit: reviewSessionNewInputTokens,
-      });
-      ctx.cancel("The review execution budget is exhausted.");
+      if (interaction(ctx.view, event.data.interactionId)?.request.kind !== "budget") return;
+      stopOverBudget(ctx);
+    },
+    "turn.paused"(_event, ctx) {
+      // Eve does not rerun a hook for an event saved before an interruption,
+      // so a missed cancel above would leave the turn paused for good.
+      if (ownBudgetPrompt(ctx.view, ctx.session.id)) stopOverBudget(ctx);
     },
     async "turn.settled"(event, ctx) {
       const { turnId, outcome } = event.data;

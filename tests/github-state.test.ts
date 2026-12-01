@@ -70,6 +70,21 @@ function reviewAuth(
   };
 }
 
+/** A channel source that records what a dispatch asks of it. */
+function recordingFrom(events: string[], fail?: () => never): ChannelFrom {
+  return (() => ({
+    end: async (options?: { readonly reason?: string }) => {
+      events.push(`end:${options?.reason ?? ""}`);
+      if (fail) fail();
+      return {};
+    },
+    send: async () => {
+      events.push("send");
+      return {};
+    },
+  })) as unknown as ChannelFrom;
+}
+
 describe("GitHub-owned state and telemetry", () => {
   test("round-trips state behind a visible GitHub result", () => {
     const state = {
@@ -193,16 +208,7 @@ describe("GitHub-owned state and telemetry", () => {
     ).toBeFalse();
 
     const events: string[] = [];
-    const from = (() => ({
-      end: async (options?: { readonly reason?: string }) => {
-        events.push(`end:${options?.reason ?? ""}`);
-        return {};
-      },
-      send: async () => {
-        events.push("send");
-        return {};
-      },
-    })) as unknown as ChannelFrom;
+    const from = recordingFrom(events);
     const routed = withFreshReviewSessions(from);
     await routed("repo:1:pull:53").send("review", {
       auth: reviewAuth("full"),
@@ -220,47 +226,28 @@ describe("GitHub-owned state and telemetry", () => {
   test("a first review, or one after the session ended, starts though there is nothing to end", async () => {
     const events: string[] = [];
     // Eve's end() on an address with no session throws its SessionNotActiveError.
-    const from = (() => ({
-      end: async () => {
-        events.push("end");
-        throw new SessionNotActiveError();
-      },
-      send: async () => {
-        events.push("send");
-        return {};
-      },
-    })) as unknown as ChannelFrom;
+    const from = recordingFrom(events, () => { throw new SessionNotActiveError(); });
     const routed = withFreshReviewSessions(from);
     await routed("repo:1:pull:54").send("review", { auth: reviewAuth("full") });
-    expect(events).toEqual(["end", "send"]);
+    expect(events).toEqual(["end:new review dispatch", "send"]);
 
     events.length = 0;
     // Closing a pull request that never had a session neither throws nor starts one.
     const closed = await routed("repo:1:pull:54").send("cleanup", {
       auth: { ...reviewAuth("full"), attributes: { [reviewContextAttributes.plan]: "cleanup" } },
     });
-    expect(events).toEqual(["end"]);
+    expect(events).toEqual(["end:pull request closed or merged"]);
     expect(closed.deliveryId).toBe("no-active-session:repo:1:pull:54");
-    // Any other failure to end still surfaces.
-    const failing = withFreshReviewSessions((() => ({
-      end: async () => { throw new Error("transport failed"); },
-      send: async () => ({}),
-    })) as unknown as ChannelFrom);
-    await expect(failing("repo:1:pull:55").send("review", { auth: reviewAuth("full") })).rejects.toThrow("transport failed");
+    // Any other failure to end still surfaces, a retryable not-ready address included.
+    for (const error of [new Error("transport failed"), new SessionNotActiveError({ retryable: true })]) {
+      const failing = withFreshReviewSessions(recordingFrom([], () => { throw error; }));
+      await expect(failing("repo:1:pull:55").send("review", { auth: reviewAuth("full") })).rejects.toBe(error);
+    }
   });
 
   test("ends the pull request's session when it closes or becomes a draft, with no turn", async () => {
     const events: string[] = [];
-    const from = (() => ({
-      end: async (options?: { readonly reason?: string }) => {
-        events.push(`end:${options?.reason ?? ""}`);
-        return {};
-      },
-      send: async () => {
-        events.push("send");
-        return {};
-      },
-    })) as unknown as ChannelFrom;
+    const from = recordingFrom(events);
     const routed = withFreshReviewSessions(from);
     for (const plan of ["cleanup", "cancel"]) {
       await routed("repo:1:pull:53").send(plan, {
