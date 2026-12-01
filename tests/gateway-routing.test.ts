@@ -270,7 +270,15 @@ describe("Gateway routing log", () => {
     expect(observed.pulls).toBe(1);
     controller.enqueue(textPart);
     expect(await first).toEqual({ done: false, value: textPart });
+    // Cancel while a read is waiting on the Gateway: that read ends as done,
+    // which is not a stream that ended without finishing.
+    const waiting = reader.read();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(observed.pulls).toBe(2);
     await reader.cancel("caller stopped");
+    expect(await waiting).toEqual({ done: true, value: undefined });
+    // Let the pull that was waiting on the Gateway finish before checking the log.
+    await new Promise(resolve => setTimeout(resolve, 0));
     expect(observed.cancelled).toBe("caller stopped");
     expect(logged).toEqual([]);
   });

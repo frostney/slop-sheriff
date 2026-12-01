@@ -307,7 +307,9 @@ cannot be joined to a routing record either.
 
 Eve passes on only the Gateway's cost and generation id, so the agent wraps
 its Gateway model in `src/models/gateway-routing.ts`, which logs at most one
-`known-good-review.model.routing` record per call. A call the Gateway answered
+`known-good-review.model.routing` record per Gateway request; each SDK retry
+of a rejected request is a request of its own, with its own record and
+generation id. A call the Gateway answered
 with routing metadata logs `outcome: "succeeded"`: the requested and served
 model, the final provider, and every model and provider attempt with its
 status code and success, each of which may be null when the Gateway leaves

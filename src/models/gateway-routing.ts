@@ -147,8 +147,8 @@ export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
     const { stream, ...rest } = await Promise.resolve(doStream())
       .catch((error: unknown) => rethrowLogged(model.modelId, error, params.abortSignal));
     // A stream can also fail after it opened: as an error part, by ending
-    // without a finish part, or by rejecting a read. Each call logs at most one
-    // record. A failure after the caller aborted, and a stream the caller
+    // without a finish part, or by rejecting a read. Each request logs at most
+    // one record; an SDK retry is a new request. A failure after the caller aborted, and a stream the caller
     // cancelled, log nothing. A finish part is logged even after an abort,
     // because the Gateway did serve that call.
     const reader = stream.getReader();
