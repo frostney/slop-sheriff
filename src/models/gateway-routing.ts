@@ -1,5 +1,6 @@
 import { GatewayError } from "@ai-sdk/gateway";
 import { APICallError, gateway, wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from "ai";
+import { toolErrorBoundMiddleware } from "./tool-error-bound";
 
 // AI Gateway reports in `providerMetadata.gateway.routing` which models and
 // providers it tried for a call and which one served it. Eve passes on only
@@ -223,7 +224,8 @@ export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
 };
 
 /**
- * The Gateway model for `modelId`, logging how AI Gateway routed each call.
+ * The Gateway model for `modelId`, logging how AI Gateway routed each call
+ * and bounding oversized tool errors in the prompt (see tool-error-bound.ts).
  *
  * Eve resolves a wrapped model whose provider is `gateway` through the same
  * catalog entry, attribution headers and provider safety identifier as the
@@ -241,5 +243,8 @@ export function reviewGatewayModel(
   modelId: string,
   provider: (modelId: string) => Exclude<LanguageModel, string> = gateway,
 ): Exclude<LanguageModel, string> {
-  return wrapLanguageModel({ model: provider(modelId), middleware: gatewayRoutingMiddleware });
+  return wrapLanguageModel({
+    model: provider(modelId),
+    middleware: [gatewayRoutingMiddleware, toolErrorBoundMiddleware],
+  });
 }

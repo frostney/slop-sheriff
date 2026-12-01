@@ -314,10 +314,13 @@ Gateway answered with routing metadata logs `outcome: "succeeded"`: the requeste
 model, the final provider, and every model and provider attempt with its
 status code and success, each of which may be null when the Gateway leaves
 it out. A call whose response carries no routing metadata logs no success
-record. A failed call logs `outcome: "failed"` with the error class, the HTTP
-status of the Gateway's response when there was one, and the generation id
-when the Gateway returned one; a connection failure or client timeout has
-neither. That covers a request the Gateway rejected, which includes, but is
+record. A failed call logs `outcome: "failed"` with the error class, plus
+only what that error carries: the HTTP status of the Gateway's response and
+the generation id the Gateway returned with it. A connection failure or client
+timeout has neither, and neither has a stream that failed through an error
+part or an end without a finish part, even after a 200 response or when a
+later finish part names a generation; the record is logged when the failure
+arrives. That covers a request the Gateway rejected, which includes, but is
 not only, every model in the chain failing, and a stream that failed after
 it opened: an error part, a rejected read or an end without a finish part.
 The failed record does not say which of these it was beyond its error class.
@@ -347,6 +350,28 @@ preparation of the selection (catalog resolution, safety identifier and
 caching) for both forms and compares the Gateway requests they produce; it
 does not run a whole Eve session. The wrapper
 does change Eve's `$eve.model` run attribute to `gateway/<model id>`.
+The same wrapper bounds one kind of tool error in the prompt it sends. When a
+tool call's input does not parse as JSON, or does not match the tool's schema,
+the AI SDK's error repeats the whole input before its `Error message:`
+diagnostic, and Eve re-sends that error on every later step. While reviewing
+PR #52 on 28 Nov, one lane re-sent a 642,832-character error
+(`tests/fixtures/runaway-tool-error-2026-11-28.json`). The bound applies only
+to a tool error that starts the way the SDK renders that error
+(`AI_InvalidToolInputError: Invalid input for tool <name>:` followed by its
+JSON-parse or type-validation cause) and is over 4,000 UTF-16 code units. The
+part before the diagnostic (the error prefix and the echoed input) then keeps
+at most its first 2,400 and last 600 units, and the diagnostic is kept whole up
+to 16,000 units, beyond that keeping at most its first 12,000 and last 3,000.
+A cut keeps a little less when it would otherwise split a surrogate pair, and
+is not made at all when it would omit fewer than 100 units, so an error just
+over 4,000 can stay whole. Every other tool result is sent unchanged,
+including other tool errors and provider-executed results in assistant
+messages. Input that parses but fails the schema also stays in the model's own
+tool call, which is sent unchanged, so for that case the bound removes the
+second copy only; input that does not parse is stored in the call as `{}`. The
+stored history keeps the full text, and the bound is deterministic, so the
+error is sent as the same bytes on every step and does not by itself break a
+prompt prefix the provider could otherwise cache.
 
 The application uses Eve's native root input quota: 40,000,000 provider-reported
 tokens in installed Eve 0.52.5. The separate output guard remains 512,000 tokens.
