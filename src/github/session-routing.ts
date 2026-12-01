@@ -2,6 +2,18 @@ import type { ChannelFrom, ChannelSendOptions } from "eve/channels";
 import type { SessionAuthContext } from "eve/context";
 import { reviewContextAttributes } from "./trusted-context";
 
+/**
+ * Why a dispatch ends the pull request's review session instead of starting a
+ * turn: the pull request closed or merged, or became a draft. Ending the
+ * session stops a running review and deletes its sandbox, with no model call.
+ */
+export function endsReviewSession(auth: SessionAuthContext | null): string | null {
+  const plan = auth?.attributes[reviewContextAttributes.plan];
+  if (plan === "cleanup") return "pull request closed or merged";
+  if (plan === "cancel") return "pull request is a draft";
+  return null;
+}
+
 export function startsFreshReviewSession(
   auth: SessionAuthContext | null,
 ): boolean {
@@ -87,6 +99,8 @@ export function withFreshReviewSessions<TState>(
       end: (options) => current.end(options),
       respond: (answers, options) => current.respond(answers, options),
       send: async (message, options) => {
+        const ending = endsReviewSession(options.auth);
+        if (ending !== null) return current.end({ reason: ending });
         const freshReview = startsFreshReviewSession(options.auth);
         if (!freshReview) return current.send(message, options);
         // A new review dispatch retires the address's session, so the review

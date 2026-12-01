@@ -97,9 +97,9 @@ export function failedSessionDiagnosis(event: FailedSessionEvent): string {
 }
 
 /**
- * Eve emits `session.failed` without `turn.failed` when a durable step
- * exhausts its retries, so the telemetry hook that concludes checks on
- * `turn.failed` never runs. This channel handler closes the gap: it tries to
+ * When a durable step exhausts its retries, Eve ends the session as failed
+ * without a failed turn, so the telemetry hook that concludes checks when a
+ * turn fails never runs. This channel handler closes the gap: it tries to
  * conclude every review check the session's attempt still owns on its head,
  * records a failed initial review as the turn-failure path does, logs any
  * update GitHub rejects, and then posts the failure comment either way.

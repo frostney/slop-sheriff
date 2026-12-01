@@ -51,7 +51,6 @@ export function closedReviewWindow(input: {
  */
 const inspectionTools: ReadonlySet<string> = new Set([
   "bash",
-  "cleanup_review",
   "edit_file",
   "eve__search",
   "eve__skill",

@@ -63,11 +63,11 @@ implementation or changes tests to make observed behavior pass. Engineering
 quality retains its existing test-value coverage; spec testing judges product
 behavior, while test health judges the independence and reliability of tests.
 
-Eve 0.52.5 resolves turn instructions before appending the incoming child
-message. The first child turn therefore receives fixed child authority and
-the exact application-authored task policy in its routed dispatch message.
-Later turns can select the durable bound role. Coordinator procedure never
-enters first-child system context. The deterministic runtime smoke imports the
+Eve resolves the model before the instructions for every model call. The
+dynamic model binds a child's route from the routing envelope in its delegated
+message, so a lane's instructions carry its bound role from its first model
+call, and the routed dispatch message carries the exact application-authored
+task policy. Coordinator procedure never enters a child's system context. The deterministic runtime smoke imports the
 production resolver and verifies this lifecycle against the native mock model.
 
 Specialist packets preserve every manifest index and its coverage obligation.
@@ -149,13 +149,25 @@ checkpoint reads support authorized recovery without repeating investigation.
 
 Attestations establish what the checkpoint tool validated; they do not replace
 current sandbox reads. Existing recovery and report assembly still require
-every actual signed terminal checkpoint before publication. The workflow
-cannot access the sandbox in Eve 0.52.5, and its partial progress events bypass
-application hooks. Sandbox authority therefore stays in ordinary tools.
+every actual signed terminal checkpoint before publication. Sandbox authority
+stays in ordinary tools, which check the lane's bound route.
 
 Sixteen logical child dispatches are allowed per workflow invocation, matching
-the former experimental tool. Native keys stabilize replay within a run; a
-native hook lock rejects competing active workflow runs for the same root.
+the former experimental tool. Each dispatch opens its own child session through
+`ctx.agent`, and Eve names the workflow call as that session's parent, so a
+lane attests to the call that opened it and its axis and attempt tell
+dispatches apart. A native hook lock rejects competing active workflow runs
+for the same root.
+
+A lane's probe window closes after twelve model calls of its turn, and the
+coordinator's after sixteen in a full or delta review. Before each model call
+the dynamic model records whether a window has closed, and the agent-wide
+approval policy then denies calls that would reach new material: the shell,
+file and web tools, skill loading, evidence reads, memory and head
+verification, plus publishing for a lane and delegation, sleeping and the
+workflow for the coordinator. A denied call returns the action the role must
+take next. The tool list itself never changes, so the cached prompt prefix and
+the model's preserved reasoning survive the window's close.
 Both orchestration APIs share Eve's at-least-once child-start path. This does
 not promise exactly-once physical execution, a session-wide dispatch budget,
 or recovery across an untested process crash. A failed child never triggers
@@ -267,9 +279,10 @@ turn that did not publish a validated artifact becomes a failed Check; an
 initial failure marks the baseline lost so a later webhook cannot silently run
 a second full review.
 
-A session that ends without `turn.failed`, because a durable step exhausted its
-retries and Eve emitted only `session.failed`, takes the same course through
-the GitHub channel's `session.failed` handler. While the session's review
+A session that fails without a failed turn, because a durable step exhausted
+its retries and Eve ended the session with `session.ended` and outcome
+`failed`, takes the same course through the GitHub channel's `session.ended`
+handler; a session that ends normally posts nothing there. While the session's review
 attempt still holds the checks on the head it was accepted for, the handler
 concludes the ones still running as `action_required`, with what stopped and
 no advice. If the pull request is still on that head with no baseline or
@@ -282,7 +295,7 @@ verdict published for that head on the current base, the pull request still
 on that head and not a draft; when the pull request has moved, it names the
 failed attempt's commit instead, and when the handler could not read the
 checks or the pull request, it asks for one. The handler reads the checks and the review state
-before it updates them, as the `turn.failed` path does for the state, so a
+before it updates them, as the failed-turn path does for the state, so a
 replacement that takes over in between can still have its checks concluded or
 its state marked failed (#57).
 
@@ -295,18 +308,17 @@ lane checkpoints; token-limit failures remain ineligible.
 
 ## Sandbox and telemetry
 
-The Vercel/microsandbox backends allow only GitHub domains and deny private
-network ranges. Docker fallback is offline because it cannot broker per-domain
-credentials. GitHub checkout authentication stays in the firewall; no token is
-placed in the sandbox.
+Reviews run in Vercel Sandboxes that allow only GitHub domains and deny private
+network ranges. GitHub checkout authentication stays in the firewall; no token
+is placed in the sandbox. A deployed runtime starts every review sandbox from
+the template snapshot `eve build` recorded and never rebuilds a missing one, so
+the template is created with no snapshot expiration, while review sessions
+keep Vercel's default of 30 days after a snapshot's last use.
 
-Sandbox bootstrap aligns `/workspace` ownership with the user that Eve actually
-uses for commands, then verifies the result. The runtime revision key replaces
-durable sandboxes when that contract changes instead of weakening Git's
-ownership checks.
-
-Each turn stops sandbox compute. The durable filesystem is resumed for the
-next delta. A close/merge operation removes `/workspace` contents and stops the
+Eve stops an idle session's sandbox by itself, and ending a session deletes its
+sandbox. A new review dispatch ends the pull request's earlier session first,
+and closing or merging the pull request, or turning it into a draft, ends its
+session without a model call, which stops a running review and deletes its
 sandbox. The GitHub state artifact remains so review history is auditable.
 
 OpenTelemetry inputs and outputs are disabled. Eve emits its normal structural
@@ -392,10 +404,10 @@ stored history keeps the full text, and the bound is deterministic, so the
 error is sent as the same bytes on every step and does not by itself break a
 prompt prefix the provider could otherwise cache.
 
-The application uses Eve's native root input quota: 40,000,000 provider-reported
-tokens in installed Eve 0.52.5. The separate output guard remains 512,000 tokens.
-Child sessions receive shares of the root's remaining quota, and their completed
-usage is charged back to the root. The former 8,000,000 input override stopped
+A session stops at Eve's default of 40,000,000 new input tokens (input less
+cache reads) or at 512,000 output tokens (`limits.sessionUsage`). A child's
+usage also counts in its parent's, and each child session checks its own usage
+against the same limits. The former 8,000,000 input override stopped
 PR42's coordinator at 10,283,914 tokens after all seven lanes had completed,
 before reconciliation could run. A deterministic native Eve test now replays
 that descendant usage and verifies the coordinator can execute its next tool
@@ -403,8 +415,9 @@ and finish. It replaces tests that merely repeated local budget arithmetic.
 The quota is an execution guard, not a review-quality or performance target.
 Every selected lane and coverage obligation still has to complete.
 Cached input is a subset reported separately for telemetry, not an amount added
-again to input usage. Fresh full and delta roots run in task mode so the cap
-cannot be renewed through a conversation continuation. Exhaustion publishes an
+again to input usage. Eve would offer a person a prompt to continue past the
+limit; the telemetry hook cancels that prompt as it opens, so the cap cannot be
+renewed through a conversation and the GitHub channel posts no prompt. Exhaustion publishes an
 `action_required` Check with measured usage and the configured cap, publishes
 no partial verdict, and never retries automatically. Input telemetry also
 evaluates 2M, 3M, 4M, and 6M comparison thresholds during the provisional

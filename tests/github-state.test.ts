@@ -216,6 +216,27 @@ describe("GitHub-owned state and telemetry", () => {
     expect(events).toEqual(["send"]);
   });
 
+  test("ends the pull request's session when it closes or becomes a draft, with no turn", async () => {
+    const events: string[] = [];
+    const from = (() => ({
+      end: async (options?: { readonly reason?: string }) => {
+        events.push(`end:${options?.reason ?? ""}`);
+        return {};
+      },
+      send: async () => {
+        events.push("send");
+        return {};
+      },
+    })) as unknown as ChannelFrom;
+    const routed = withFreshReviewSessions(from);
+    for (const plan of ["cleanup", "cancel"]) {
+      await routed("repo:1:pull:53").send(plan, {
+        auth: { ...reviewAuth("full"), attributes: { [reviewContextAttributes.plan]: plan } },
+      });
+    }
+    expect(events).toEqual(["end:pull request closed or merged", "end:pull request is a draft"]);
+  });
+
   test("pins a fresh review session's channel state to the review it was accepted for", async () => {
     const sent: unknown[] = [];
     const from = (() => ({

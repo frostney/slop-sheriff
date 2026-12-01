@@ -14,12 +14,15 @@ import { decodeReviewState, encodeReviewState, type ReviewState } from "../src/g
 import { reviewAxes } from "../src/review/axes";
 import {
   concludeFailedSession,
+  failedSessionEvent,
   failedSessionReason,
   type FailedSessionEvent,
 } from "../src/github/session-failure";
 
-// Recorded from the production session that failed on 25 Nov 2026 (wrun_41M8…):
-// the turn step exhausted its retries, so Eve emitted only `session.failed`.
+// Recorded from the production session that failed on 25 Nov 2026 (wrun_41M8…),
+// on Eve 0.52.5: the turn step exhausted its retries, so Eve emitted only
+// `session.failed`. Eve 1.6 records the same failure as a failed
+// `session.ended`, which failedSessionEvent reads into this shape.
 const recordedFailure: FailedSessionEvent = {
   code: "FatalError",
   details: {
@@ -625,4 +628,19 @@ test("the message excerpt never splits a character at its bound", () => {
   // the excerpt still goes straight to the ellipsis.
   const roomForOne = failedSessionReason({ code: "FatalError", message: `${"a".repeat(157)}👩‍👩‍👧 then more`, sessionId: "s" });
   expect(roomForOne).toContain(`${"a".repeat(157)}…)`);
+});
+
+test("a failed session.ended reads as the failure the handler concludes, and a normal end as none", () => {
+  expect(failedSessionEvent({
+    outcome: "failed",
+    error: {
+      code: "FatalError", name: "FatalError", id: "a24f285c-d3d0-40e6-8c10-f9ea00484130",
+      message: recordedFailure.message,
+    },
+  }, recordedFailure.sessionId)).toEqual(recordedFailure);
+  expect(failedSessionEvent({ outcome: "completed" }, "s")).toBeNull();
+  // A failure with no error still concludes, under a generic code.
+  expect(failedSessionEvent({ outcome: "failed" }, "s")).toEqual({
+    code: "SESSION_FAILED", details: {}, message: "", sessionId: "s",
+  });
 });

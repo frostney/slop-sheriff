@@ -399,7 +399,6 @@ function parsedPlan(
 ): { kind: string; reason?: string } | null {
   const raw = attributes[reviewContextAttributes.plan];
   if (typeof raw !== "string") return null;
-  if (raw === "cleanup" || raw === "cancel") return { kind: raw };
   try {
     const parsed = JSON.parse(raw) as { kind?: string; reason?: string };
     return typeof parsed.kind === "string"

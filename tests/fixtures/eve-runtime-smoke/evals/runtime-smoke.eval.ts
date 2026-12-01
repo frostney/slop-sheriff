@@ -28,6 +28,7 @@ export default defineEval({
     for (const [path, contentType] of [
       ["/", "text/html"],
       ["/robots.txt", "text/plain"],
+      ["/llms.txt", "text/plain"],
       ["/sitemap.xml", "application/xml"],
       ["/assets/slop-sheriff-hero.webp", "image/webp"],
       ["/assets/slop-sheriff-icon.png", "image/png"],
@@ -48,8 +49,11 @@ export default defineEval({
       }
       t.check((await head.arrayBuffer()).byteLength, equals(0));
     }
-    for (const method of ["GET", "HEAD"]) {
-      t.check((await t.target.fetch("/robots{.txt}", { method })).status, equals(404));
+    // The text routes are literal paths, not a pattern.
+    for (const path of ["/robots{.txt}", "/llms{.txt}"]) {
+      for (const method of ["GET", "HEAD"]) {
+        t.check((await t.target.fetch(path, { method })).status, equals(404));
+      }
     }
 
     const budget = await t.send("KGR-EVAL-BUDGET-ROOT");

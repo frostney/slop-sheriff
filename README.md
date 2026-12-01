@@ -183,12 +183,12 @@ another model call.
 The publication tool accepts no report or target from the model. It loads only
 the application-staged report after exact review identity validation.
 
-Telemetry uses Eve's experimental instrumentation providers with input and
-output capture disabled for every audience. Native model-call identities join
-usage and Gateway metadata in durable session state. Session hooks own accounting,
-Gateway reconciliation, publication, and recovery; they retain protocol usage
-when a provider cannot record an observation. Cache-inclusive SDK totals and
-Gateway-native accounting categories remain separate.
+Telemetry reads Eve's session events and session view: each model run's
+requested model, usage and Gateway generation, joined with the route it served.
+OpenTelemetry traces keep input and output capture disabled for every audience.
+Session hooks own accounting, Gateway reconciliation, publication, and recovery.
+Cache-inclusive SDK totals and Gateway-native accounting categories remain
+separate.
 
 ## Local development
 
