@@ -78,6 +78,7 @@ const checkRunsSchema = z.object({
     z.object({
       id: z.number().int().positive(),
       name: z.string(),
+      status: z.string(),
       external_id: z.string().nullable().optional(),
     }),
   ),
@@ -187,7 +188,7 @@ async function fetchActiveReviewIdentity(
       baseSha,
       headSha,
     });
-    if (identity) return identity;
+    if (identity) return { identity, running: check.status !== "completed" };
   }
   return null;
 }
@@ -265,6 +266,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
   if (!activeReview) {
     throw new Error("No current-head review identity was found");
   }
+  const { identity: activeIdentity, running: reviewRunning } = activeReview;
   const patchFingerprint = effectivePatchFingerprint(patchFiles);
   const failure = state.kind === "valid" ? state.state.failure : undefined;
   if (failure) {
@@ -275,14 +277,14 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
       failure.baseSha !== pullRequest.base.sha ||
       failure.headSha !== pullRequest.head.sha ||
       failure.patchFingerprint !== patchFingerprint ||
-      failure.planKind !== activeReview.kind
+      failure.planKind !== activeIdentity.kind
     ) {
       throw new Error("The failed review no longer matches the current head");
     }
   }
 
   const deltaDispatch =
-    activeReview.kind === "delta"
+    activeIdentity.kind === "delta"
       ? planDispatch({
           action: "synchronize",
           draft: pullRequest.draft,
@@ -298,11 +300,11 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
   }
 
   const plan =
-    activeReview.kind === "full"
+    activeIdentity.kind === "full"
       ? {
           kind: "full" as const,
           delaySeconds: 0 as const,
-          reason: activeReview.reason,
+          reason: activeIdentity.reason,
           supersedesActiveReview: true,
         }
       : { kind: "delta" as const, revalidatePriorFindings: true as const };
@@ -310,7 +312,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
   const reviewFiles = patchFiles
     .filter(
       (file) =>
-        activeReview.kind === "full" ||
+        activeIdentity.kind === "full" ||
         deltaDispatch?.changedFiles.includes(file.path),
     )
     .map((file) => ({ path: file.path, status: file.status }));
@@ -325,7 +327,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
   const selectedFindingIds =
     failure?.selectedFindingIds ??
     pendingIdentity?.selectedFindingIds ??
-    (activeReview.kind === "delta" && deltaDispatch?.priorReport
+    (activeIdentity.kind === "delta" && deltaDispatch?.priorReport
       ? findingsToRevalidate(
           deltaDispatch.priorReport.findings,
           new Set(deltaDispatch.changedFiles),
@@ -364,6 +366,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
     config,
     context: admittedContext,
     octokit: githubAdapter(context.installationId).octokit,
+    reviewRunning,
     state,
   };
 }
@@ -633,10 +636,13 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
         restored.state.kind === "valid"
           ? restored.state.state.failure
           : undefined;
-      if (failure?.failedStage === "publication") {
-        const pending = restored.state.kind === "valid"
-          ? pendingPublicationRetry(restored.state.state, restored.context)
-          : null;
+      // A failure at the publication stage, or an attempt that stopped with no
+      // failure envelope (`session.failed` alone) after staging its report,
+      // publishes the staged report and resumes nothing else.
+      const pending = restored.state.kind === "valid"
+        ? pendingPublicationRetry(restored.state.state, restored.context, restored.reviewRunning)
+        : null;
+      if (pending || failure?.failedStage === "publication") {
         const staged = pending
           ? null
           : currentReviewReportState(restored.auth);

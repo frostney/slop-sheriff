@@ -3,6 +3,7 @@ import { Octokit } from "@octokit/rest";
 import { defaultGitHubAuth, type GitHubInboundContext } from "eve/channels/github";
 import { axisCheckName, checkName } from "../src/github/publication";
 import { reviewAxes } from "../src/review/axes";
+import { effectivePatchFingerprint } from "../src/review/effective-patch";
 import {
   reviewAttemptFromAuth,
   reviewAttemptStateKey,
@@ -15,8 +16,9 @@ import * as chatAdapter from "../src/github/chat-adapter";
 import * as connectChannel from "../src/github/connect-channel";
 
 // Exercise the production channel module: only Vercel Connect credentials and
-// the installation Octokit are replaced, so the test fails if the channel stops
-// registering `session.failed` or stops reading the attempt from its state.
+// the installation Octokit are replaced, so the tests fail if the channel stops
+// registering `session.failed`, stops reading the attempt from its state, or
+// stops routing `@slop-sheriff continue` to the publication-only retry.
 
 interface Run {
   readonly id: number;
@@ -37,6 +39,8 @@ const octokit = new Octokit({
     fetch: async (resource: Request | string | URL, init?: RequestInit) => {
       const url = new URL(String(resource));
       const method = init?.method ?? "GET";
+      const second = await pullRequestEight(url, method, init);
+      if (second) return second;
       if (method === "GET" && url.pathname === "/repos/acme/widget/commits/accepted/check-runs") {
         const name = url.searchParams.get("check_name");
         const matching = runs.filter((run) => run.name === name);
@@ -70,12 +74,73 @@ const octokit = new Octokit({
   },
 });
 
+
+// PR 8, a second pull request with full commit ids, for the publication-only
+// retry. The channel's GitHub API and the installation Octokit both reach it.
+const eight = {
+  base: "f".repeat(40),
+  head: "e".repeat(40),
+  runs: [] as (Run & { readonly external_id: string })[],
+  comments: [] as { id: number; body: string; user: typeof botUser }[],
+  writes: [] as string[],
+};
+
+async function pullRequestEight(url: URL, method: string, init?: RequestInit): Promise<Response | null> {
+  const path = url.pathname;
+  const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : {};
+  if (method !== "GET") eight.writes.push(`${method} ${path}`);
+  if (method === "GET" && path === "/repos/acme/widget/collaborators/maintainer/permission") {
+    return Response.json({ permission: "write" });
+  }
+  if (method === "GET" && path === "/repos/acme/widget") {
+    return Response.json({ id: 99, node_id: "R_widget", created_at: "2020-01-01T00:00:00Z" });
+  }
+  if (method === "GET" && path.startsWith("/repos/acme/widget/contents/")) {
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  }
+  if (method === "GET" && path === "/repos/acme/widget/pulls/8") {
+    return Response.json({ number: 8, state: "open", draft: false, head: { sha: eight.head }, base: { sha: eight.base } });
+  }
+  if (method === "GET" && (path === "/repos/acme/widget/pulls/8/files" || path === "/repos/acme/widget/pulls/8/comments")) {
+    return Response.json([]);
+  }
+  if (path === "/repos/acme/widget/issues/8/comments") {
+    if (method === "GET") return Response.json(Number(url.searchParams.get("page") ?? "1") > 1 ? [] : eight.comments);
+    const created = { id: 8000 + eight.comments.length, body: String(body.body), user: botUser };
+    eight.comments.push(created);
+    return Response.json({ ...created, html_url: "https://github.com/acme/widget/pull/8" }, { status: 201 });
+  }
+  const edited = path.match(/^\/repos\/acme\/widget\/issues\/comments\/(8\d{3})$/);
+  if (method === "PATCH" && edited) {
+    const comment = eight.comments.find((candidate) => candidate.id === Number(edited[1]));
+    if (!comment) return Response.json({ message: "Not Found" }, { status: 404 });
+    comment.body = String(body.body);
+    return Response.json(comment);
+  }
+  if (method === "GET" && path === `/repos/acme/widget/commits/${eight.head}/check-runs`) {
+    const matching = eight.runs.filter((run) => run.name === url.searchParams.get("check_name"));
+    return Response.json({ total_count: matching.length, check_runs: matching });
+  }
+  const update = path.match(/^\/repos\/acme\/widget\/check-runs\/(8\d{2})$/);
+  if (method === "PATCH" && update) {
+    const run = eight.runs.find((candidate) => candidate.id === Number(update[1]));
+    if (!run) return Response.json({ message: "Not Found" }, { status: 404 });
+    run.status = String(body.status ?? run.status);
+    run.conclusion = (body.conclusion as string | undefined) ?? null;
+    if (body.output) run.output = body.output as Run["output"];
+    return Response.json({ ...run, html_url: `https://github.com/acme/widget/runs/${run.id}` });
+  }
+  return null;
+}
+
 const githubApiFetch = async (resource: Request | string | URL, init?: RequestInit) => {
   const url = new URL(String(resource));
   if ((init?.method ?? "GET") === "POST" && url.pathname === "/repos/acme/widget/issues/7/comments") {
     comments.push(String((JSON.parse(String(init?.body)) as { body: string }).body));
     return Response.json({ id: comments.length, html_url: "https://github.com/acme/widget/pull/7" }, { status: 201 });
   }
+  const second = await pullRequestEight(url, init?.method ?? "GET", init);
+  if (second) return second;
   throw new Error(`Unexpected channel request ${init?.method ?? "GET"} ${url.pathname}`);
 };
 
@@ -173,4 +238,119 @@ test("the registered channel handler concludes the failed attempt's checks from 
   expect(comments[0]).toContain("Error id: a24f285c");
   // The handler found the pull request from the channel state and recorded the failed initial review.
   expect(decodeReviewState(stateComments[0]?.body ?? "")).toMatchObject({ initialFullStatus: "failed" });
+});
+
+function stageOnPullRequestEight(aggregateStatus: "completed" | "in_progress") {
+  const incomplete = aggregateStatus === "completed";
+  eight.runs.splice(0, eight.runs.length,
+    {
+      id: 801,
+      name: checkName,
+      external_id: `known-good-review:8:${eight.base}:${eight.head}:full:initial`,
+      status: aggregateStatus,
+      conclusion: incomplete ? "action_required" : null,
+      output: { text: "<!-- slop-sheriff:review-attempt:delivery-8 -->" },
+    },
+    ...reviewAxes.map((axis, index) => ({
+      id: 810 + index,
+      name: axisCheckName(axis),
+      external_id: `${axisCheckName(axis)}:8:${eight.head}`,
+      status: aggregateStatus,
+      conclusion: incomplete ? "action_required" : null,
+    })),
+  );
+  const report = {
+    schemaVersion: 2, kind: "code-review", generatedAt: "2026-12-01T10:00:00.000Z", verdict: "APPROVE",
+    scope: { claim: "Fixture", base: eight.base, head: eight.head, dirtyState: "clean" },
+    coverage: { activeAxes: [...reviewAxes], skippedAxes: [], staticOnly: [], unreached: [] },
+    churn: { window: "90 days", symbolCoverage: [], fileFallbacks: [] },
+    probes: [], findings: [], verifiedClaims: [], limitations: [],
+  };
+  // The attempt staged its validated report, then ended through
+  // `session.failed` alone, so the state holds no failure envelope.
+  eight.comments.splice(0, eight.comments.length, {
+    id: 8500,
+    user: botUser,
+    body: encodeReviewState({
+      schemaVersion: 2, app: "known-good-review", pullRequest: 8, initialFullStatus: "running", baseline: null,
+      pendingPublication: {
+        identity: {
+          executionRevision: "review-report-v2", repositoryId: "R_widget", pullRequest: 8,
+          baseSha: eight.base, headSha: eight.head, patchFingerprint: effectivePatchFingerprint([]),
+          planKind: "full", baselineHead: null, reviewPaths: [], activeAxes: [...reviewAxes], selectedFindingIds: [],
+        },
+        report,
+        stagedAt: "2026-12-01T10:00:00.000Z",
+      },
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    } as Parameters<typeof encodeReviewState>[0]),
+  });
+  eight.writes.length = 0;
+}
+
+async function commentOnPullRequestEight(body: string) {
+  const route = channel.routes.find((candidate) => candidate.method === "POST" && candidate.path === "/eve/v1/github");
+  if (!route || route.method !== "POST") throw new Error("The GitHub route is missing");
+  const sends: unknown[] = [];
+  const pending: Promise<unknown>[] = [];
+  const session = {
+    cancel: async () => {}, clear: async () => {}, compact: async () => {},
+    reset: async () => {}, respond: async () => {},
+    send: async (...input: unknown[]) => { sends.push(input); },
+  };
+  const response = await route.handler(
+    new Request("https://slop-sheriff.example/eve/v1/github", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-github-delivery": "delivery-continue",
+        "x-github-event": "issue_comment",
+      },
+      body: JSON.stringify({
+        action: "created",
+        installation: { id: 1 },
+        repository: { id: 99, name: "widget", full_name: "acme/widget", owner: { login: "acme" } },
+        sender: { id: 5, login: "maintainer", type: "User" },
+        issue: { number: 8, pull_request: { url: "https://api.github.com/repos/acme/widget/pulls/8" } },
+        comment: {
+          id: 4242, body, user: { id: 5, login: "maintainer", type: "User" },
+          html_url: "https://github.com/acme/widget/pull/8#issuecomment-4242",
+        },
+      }),
+    }),
+    {
+      from: () => session,
+      waitUntil: (promise: Promise<unknown>) => { pending.push(promise); },
+    } as unknown as Parameters<typeof route.handler>[1],
+  );
+  expect(response.status).toBe(200);
+  await Promise.all(pending);
+  return sends;
+}
+
+test("`@slop-sheriff continue` publishes a report staged before a session-only failure and resumes nothing else", async () => {
+  stageOnPullRequestEight("completed");
+  const sends = await commentOnPullRequestEight("@slop-sheriff continue");
+
+  // No session turn: the route answered the comment itself.
+  expect(sends).toEqual([]);
+  expect(eight.runs.map((run) => [run.name, run.conclusion])).toEqual(
+    eight.runs.map((run) => [run.name, "success"]),
+  );
+  const state = decodeReviewState(eight.comments.find((comment) => comment.id === 8500)?.body ?? "");
+  expect(state).toMatchObject({ initialFullStatus: "completed", baseline: { head: eight.head } });
+  expect(state?.pendingPublication).toBeUndefined();
+  expect(eight.comments.map((comment) => comment.body)).toContain(
+    "Publication resumed from the validated application-owned report. No review lanes or model work were rerun.",
+  );
+});
+
+test("`@slop-sheriff continue` leaves a staged report to the review that is still running", async () => {
+  stageOnPullRequestEight("in_progress");
+  const sends = await commentOnPullRequestEight("@slop-sheriff continue");
+
+  // The response goes to the running session, as before; nothing is published.
+  expect(sends).toHaveLength(1);
+  expect(eight.writes).toEqual([]);
+  expect(eight.runs.every((run) => run.status === "in_progress")).toBe(true);
 });

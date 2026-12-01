@@ -440,12 +440,18 @@ async function upsertAxisCheck(input: {
   readonly conclusion: "action_required" | "skipped" | "success" | null;
   readonly context: Omit<TrustedGitHubContext, "patchFingerprint">;
   readonly octokit: OctokitClient;
+  /**
+   * Publication replaces an axis check that was concluded as incomplete:
+   * the published report is what the axis completed.
+   */
+  readonly replaceIncomplete?: boolean;
   readonly summary: string;
 }): Promise<void> {
   const name = axisCheckName(input.axis);
   const existing = await latestCheck(input.octokit, input.context, name);
   const completed = input.conclusion !== null;
-  if (existing?.status === "completed" && completed) {
+  const replace = input.replaceIncomplete === true && existing?.conclusion === "action_required";
+  if (existing?.status === "completed" && completed && !replace) {
     return;
   }
   const common = {
@@ -464,7 +470,7 @@ async function upsertAxisCheck(input: {
       summary: input.summary,
     },
   };
-  if (existing && existing.status !== "completed") {
+  if (existing && (existing.status !== "completed" || replace)) {
     await input.octokit.rest.checks.update({
       ...common,
       check_run_id: existing.id,
@@ -509,6 +515,7 @@ async function completeAxisChecks(
         conclusion: active.has(axis) ? "success" : "skipped",
         context,
         octokit,
+        replaceIncomplete: true,
         summary: active.has(axis)
           ? "This review axis completed its evidence coverage. Findings are summarized by the aggregate review."
           : "This conditional review axis did not run for the current change.",
@@ -1103,6 +1110,12 @@ export interface FailedReviewSettlement {
   readonly verdictOnHead: boolean;
   /** The initial review was recorded as failed. */
   readonly markedFailed: boolean;
+  /**
+   * A validated report for the attempt's head on the pull request's current
+   * base is staged and unpublished, so the publication-only retry can
+   * publish it without rerunning the review.
+   */
+  readonly stagedReport: boolean;
 }
 
 /**
@@ -1127,12 +1140,17 @@ export async function settleFailedInitialReview(
   });
   const draft = pullRequest.data.draft === true;
   if (pullRequest.data.head.sha !== context.headSha) {
-    return { headMoved: true, draft, verdictOnHead: false, markedFailed: false };
+    return { headMoved: true, draft, verdictOnHead: false, markedFailed: false, stagedReport: false };
   }
   const state = await readLatestReviewState(octokit, context);
   const verdictOnHead = state?.baseline?.head === context.headSha &&
     state.baseline.report.scope.base === pullRequest.data.base.sha;
-  const unchanged = { headMoved: false, draft, verdictOnHead, markedFailed: false };
+  const staged = state?.pendingPublication?.identity;
+  // The retry itself checks the whole identity, the effective patch included.
+  const stagedReport = staged !== undefined && state?.baseline?.head !== context.headSha &&
+    staged.pullRequest === context.pullRequest && staged.headSha === context.headSha &&
+    staged.baseSha === pullRequest.data.base.sha;
+  const unchanged = { headMoved: false, draft, verdictOnHead, markedFailed: false, stagedReport };
   if (!owned || state?.baseline || state?.pendingPublication) return unchanged;
   if (state && state.initialFullStatus !== "debouncing" && state.initialFullStatus !== "running") {
     return unchanged;
@@ -1186,24 +1204,35 @@ export function validateReportPublicationIdentity(
   return parsed;
 }
 
+/**
+ * The staged report the publication-only retry may publish.
+ *
+ * After a failure at the publication stage, it is the staged report, which
+ * must match the trusted review or this throws. After a review attempt that
+ * stopped with no failure envelope (Eve emitted `session.failed` alone), it is
+ * a staged report for exactly this review once no review is running on the
+ * head any more; a report staged for another head or patch is not offered.
+ * A failure at any other stage resumes nothing here.
+ */
 export function pendingPublicationRetry(
   state: ReviewState,
   context: TrustedGitHubContext,
+  reviewRunning: boolean,
 ): NonNullable<ReviewState["pendingPublication"]> | null {
-  if (
-    state.baseline?.head === context.headSha &&
-    state.failure === undefined
-  ) {
+  const pending = state.pendingPublication;
+  if (!pending) return null;
+  if (state.failure) {
+    if (state.failure.failedStage !== "publication") return null;
+    validateReportPublicationIdentity(context, pending.identity);
+    return pending;
+  }
+  if (reviewRunning || state.baseline?.head === context.headSha) return null;
+  try {
+    validateReportPublicationIdentity(context, pending.identity);
+  } catch {
     return null;
   }
-  if (
-    state.failure?.failedStage !== "publication" ||
-    !state.pendingPublication
-  ) {
-    return null;
-  }
-  validateReportPublicationIdentity(context, state.pendingPublication.identity);
-  return state.pendingPublication;
+  return pending;
 }
 
 export async function stageReviewPublication(input: {

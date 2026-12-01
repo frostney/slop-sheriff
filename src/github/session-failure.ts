@@ -29,13 +29,23 @@ function detailString(details: unknown, key: "errorId" | "name"): string | undef
 }
 
 /**
- * What the failure comment says to do next: rerun the review, or nothing,
- * because another attempt is already running or a verdict was published.
+ * What the failure comment says to do next: rerun the review, publish the
+ * report it already staged, or nothing, because another attempt is already
+ * running, a verdict was published, the head moved or the pull request is a
+ * draft.
  */
-export type FailedSessionNextStep = "rerun" | "other-attempt-running" | "verdict-published" | "head-moved" | "draft";
+export type FailedSessionNextStep =
+  | "rerun"
+  | "publish-staged"
+  | "other-attempt-running"
+  | "verdict-published"
+  | "head-moved"
+  | "draft";
 
 const nextStepText: Readonly<Record<FailedSessionNextStep, (headSha: string | null) => string>> = {
   "rerun": () => "A collaborator with write access can comment `@slop-sheriff full review` to run the review again.",
+  "publish-staged": () =>
+    "This attempt validated and staged its report for this commit before it stopped, but did not publish it. A collaborator with write access can comment `@slop-sheriff continue` to publish it without running the review again.",
   "other-attempt-running": () => "Another review attempt is already running on this commit, so no rerun is needed.",
   "verdict-published": () => "A review verdict is already published on this commit, so no rerun is needed.",
   "draft": () => "The pull request is a draft, so no review can run until it is marked ready for review.",
@@ -120,6 +130,7 @@ export async function concludeFailedSession(input: {
       if (settled.headMoved) next = "head-moved";
       else if (next === "rerun" && settled.verdictOnHead) next = "verdict-published";
       else if (next === "rerun" && settled.draft) next = "draft";
+      else if (next === "rerun" && settled.stagedReport) next = "publish-staged";
     }
   } catch (error) {
     console.error(JSON.stringify({

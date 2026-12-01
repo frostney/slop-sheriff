@@ -241,7 +241,9 @@ review is submitted. That state is bound to the exact trusted review identity
 and coexists with the last successful baseline. A publication failure therefore
 leaves the prior baseline intact and gives `@known-good-review continue` one
 application-only operation: reload the staged report and retry GitHub. It does
-not start an Eve coordinator turn, lane, or revalidation worker.
+not start an Eve coordinator turn, lane, or revalidation worker. Publication
+turns the attempt's axis Checks that were concluded as incomplete into the
+published result, since the staged report is what those axes completed.
 
 Every successful publication also updates one visible PR summary containing the
 result and a hidden canonical state schema v2 artifact, baseline head,
@@ -276,7 +278,11 @@ no advice. If the pull request is still on that head with no baseline or
 pending publication, it records the initial review as failed, creating the
 review state when the pull request has no state comment at all; a state
 comment that does not decode is left for recovery. It does not record a
-failure envelope, so its comment offers no continuation. The comment asks for
+failure envelope. When the attempt had already staged its validated report for
+that head on the current base, the comment offers `@slop-sheriff continue`,
+which publishes the staged report once no review is running on the head; the
+retry accepts such a report only when it matches the trusted review, effective
+patch included, and resumes no other stage. Otherwise the comment asks for
 a manual full review only when the handler found no other attempt running, no
 verdict published for that head on the current base, the pull request still
 on that head and not a draft; when the pull request has moved, it names the

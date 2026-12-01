@@ -528,7 +528,7 @@ describe("application-owned review report assembly", () => {
         baseSha,
         headSha: failedHead,
         patchFingerprint,
-      }),
+      }, false),
     ).toEqual(state.pendingPublication);
     expect(() =>
       pendingPublicationRetry(state, {
@@ -542,7 +542,7 @@ describe("application-owned review report assembly", () => {
         baseSha,
         headSha: "8".repeat(40),
         patchFingerprint,
-      }),
+      }, false),
     ).toThrow("does not match the trusted review");
   });
 });

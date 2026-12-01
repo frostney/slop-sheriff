@@ -1,0 +1,204 @@
+import { expect, test } from "bun:test";
+import { Octokit } from "@octokit/rest";
+import { publishPendingReview } from "../agent/lib/publish-review";
+import { parseReviewConfig } from "../src/config/review-config";
+import { reviewBotLogin } from "../src/github/comment-identity";
+import { requestsManualFullReview, reviewControlResponse } from "../src/github/manual-full";
+import {
+  axisCheckName,
+  checkName,
+  pendingPublicationRetry,
+  publishInProgressCheck,
+  readLatestReviewState,
+  stageReviewPublication,
+} from "../src/github/publication";
+import { encodeReviewState, type ReviewState } from "../src/github/review-state";
+import { concludeFailedSession, failedSessionReason, type FailedSessionEvent } from "../src/github/session-failure";
+import type { TrustedGitHubContext } from "../src/github/trusted-context";
+import { reviewAxes } from "../src/review/axes";
+import type { ReviewReport } from "../src/review/findings";
+import type { ReportAssemblyIdentity } from "../src/review/report-assembly";
+
+const base = "b".repeat(40);
+const head = "c".repeat(40);
+
+// A durable step that exhausts its retries after the report was staged ends
+// the session through `session.failed` alone, with no failure envelope.
+const failure: FailedSessionEvent = {
+  code: "FatalError",
+  details: { errorId: "e-59", name: "FatalError" },
+  message: 'Step "turnStep" failed after 3 retries',
+  sessionId: "wrun_staged",
+};
+
+interface Run {
+  readonly id: number;
+  readonly name: string;
+  readonly head_sha: string;
+  readonly external_id: string;
+  status: string;
+  conclusion: string | null;
+  output: { readonly title?: string; readonly summary?: string; readonly text?: string };
+}
+
+const botUser = { id: 123, login: reviewBotLogin, type: "Bot" };
+
+function fakeGitHub() {
+  const runs: Run[] = [];
+  const comments: { id: number; body: string }[] = [];
+  const writes: string[] = [];
+  let nextId = 1;
+  const octokit = new Octokit({
+    request: {
+      fetch: async (resource: Request | string | URL, init?: RequestInit) => {
+        const url = new URL(String(resource));
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : {};
+        if (method !== "GET") writes.push(`${method} ${url.pathname}`);
+        if (method === "GET" && url.pathname === "/repos/acme/widget/pulls/7") {
+          return Response.json({ number: 7, state: "open", draft: false, head: { sha: head }, base: { sha: base } });
+        }
+        if (method === "GET" && /^\/repos\/acme\/widget\/pulls\/7\/(files|comments)$/.test(url.pathname)) {
+          return Response.json([]);
+        }
+        if (url.pathname === "/repos/acme/widget/issues/7/comments") {
+          if (method === "GET") return Response.json(comments.map((comment) => ({ ...comment, user: botUser })));
+          const created = { id: nextId++, body: String(body.body) };
+          comments.push(created);
+          return Response.json({ ...created, user: botUser });
+        }
+        const edited = url.pathname.match(/^\/repos\/acme\/widget\/issues\/comments\/(\d+)$/);
+        if (method === "PATCH" && edited) {
+          const comment = comments.find((candidate) => candidate.id === Number(edited[1]));
+          if (!comment) return Response.json({ message: "Not Found" }, { status: 404 });
+          comment.body = String(body.body);
+          return Response.json({ ...comment, user: botUser });
+        }
+        const listed = url.pathname.match(/^\/repos\/acme\/widget\/commits\/([^/]+)\/check-runs$/);
+        if (method === "GET" && listed) {
+          const named = runs.filter((run) =>
+            run.head_sha === listed[1] && run.name === url.searchParams.get("check_name"));
+          return Response.json({ total_count: named.length, check_runs: named });
+        }
+        if (method === "POST" && url.pathname === "/repos/acme/widget/check-runs") {
+          const run: Run = {
+            id: nextId++,
+            name: String(body.name),
+            head_sha: String(body.head_sha),
+            external_id: String(body.external_id),
+            status: String(body.status),
+            conclusion: (body.conclusion as string | undefined) ?? null,
+            output: (body.output ?? {}) as Run["output"],
+          };
+          runs.push(run);
+          return Response.json({ ...run, html_url: `https://github.com/acme/widget/runs/${run.id}` });
+        }
+        const update = url.pathname.match(/^\/repos\/acme\/widget\/check-runs\/(\d+)$/);
+        if (method === "PATCH" && update) {
+          const run = runs.find((candidate) => candidate.id === Number(update[1]));
+          if (!run) return Response.json({ message: "Not Found" }, { status: 404 });
+          run.status = String(body.status ?? run.status);
+          run.conclusion = (body.conclusion as string | undefined) ?? null;
+          if (body.output) run.output = body.output as Run["output"];
+          return Response.json({ ...run, html_url: `https://github.com/acme/widget/runs/${run.id}` });
+        }
+        throw new Error(`Unexpected GitHub request ${method} ${url.pathname}`);
+      },
+    },
+  });
+  return { comments, octokit, runs, writes };
+}
+
+const context: TrustedGitHubContext = {
+  baseSha: base,
+  headSha: head,
+  installationId: 1,
+  owner: "acme",
+  patchFingerprint: "a".repeat(64),
+  pullRequest: 7,
+  repo: "widget",
+  repository: "acme/widget",
+  repositoryCreatedAt: 0,
+  repositoryId: "R_widget",
+};
+
+const identity: ReportAssemblyIdentity = {
+  executionRevision: "review-report-v2",
+  repositoryId: "R_widget",
+  pullRequest: 7,
+  baseSha: base,
+  headSha: head,
+  patchFingerprint: "a".repeat(64),
+  planKind: "full",
+  baselineHead: null,
+  reviewPaths: [],
+  activeAxes: [...reviewAxes],
+  selectedFindingIds: [],
+};
+
+const report = {
+  schemaVersion: 2, kind: "code-review", generatedAt: "2026-12-01T10:00:00.000Z", verdict: "APPROVE",
+  scope: { claim: "Fixture", base, head, dirtyState: "clean" },
+  coverage: { activeAxes: [...reviewAxes], skippedAxes: [], staticOnly: [], unreached: [] },
+  churn: { window: "90 days", symbolCoverage: [], fileFallbacks: [] },
+  probes: [], findings: [], verifiedClaims: [], limitations: [],
+} as ReviewReport;
+
+test("a report staged before a session-only failure is offered to, and published by, the publication-only retry", async () => {
+  const { comments, octokit, runs, writes } = fakeGitHub();
+  await publishInProgressCheck({
+    activeAxes: reviewAxes,
+    attempt: "delivery-1",
+    context,
+    octokit,
+    review: { kind: "full", reason: "initial" },
+  });
+  comments.push({
+    id: 900,
+    body: encodeReviewState({
+      schemaVersion: 2, app: "known-good-review", pullRequest: 7, initialFullStatus: "running",
+      baseline: null, updatedAt: "2026-12-01T10:00:00.000Z",
+    } as ReviewState),
+  });
+  await stageReviewPublication({ context, identity, octokit, report });
+
+  const posted: string[] = [];
+  await concludeFailedSession({
+    event: failure,
+    octokitFor: () => octokit,
+    postComment: async (body) => { posted.push(body); },
+    target: { headSha: head, installationId: 1, owner: "acme", pullRequest: 7, repo: "widget", reviewAttempt: "delivery-1" },
+  });
+  // The comment offers the publication-only retry, not another full review.
+  expect(posted).toHaveLength(1);
+  expect(posted[0]).toContain("`@slop-sheriff continue`");
+  expect(posted).toEqual([failedSessionReason(failure, "publish-staged")]);
+  expect(reviewControlResponse("@slop-sheriff continue")).toBe("approve");
+  expect(requestsManualFullReview(posted[0] ?? "")).toBe(false);
+  expect(runs.every((run) => run.status === "completed" && run.conclusion === "action_required")).toBe(true);
+  const failed = await readLatestReviewState(octokit, context);
+  expect(failed).toMatchObject({ initialFullStatus: "running", pendingPublication: { identity } });
+  expect(failed?.failure).toBeUndefined();
+
+  // The retry takes the staged report only once nothing runs on the head, and
+  // only for the exact review it was staged for.
+  expect(pendingPublicationRetry(failed!, context, true)).toBeNull();
+  expect(pendingPublicationRetry(failed!, { ...context, patchFingerprint: "d".repeat(64) }, false)).toBeNull();
+  expect(pendingPublicationRetry(failed!, context, false)?.report).toEqual(report);
+
+  const before = writes.length;
+  await publishPendingReview({ config: parseReviewConfig(""), context, octokit });
+  // Publication only: checks and the state comment, no new check runs.
+  expect(writes.slice(before).every((write) =>
+    /^PATCH \/repos\/acme\/widget\/(check-runs|issues\/comments)\/\d+$/.test(write))).toBe(true);
+  const aggregate = runs.find((run) => run.name === checkName);
+  expect(aggregate).toMatchObject({ status: "completed", conclusion: "success" });
+  // The axes the published report covers no longer read as incomplete.
+  for (const axis of reviewAxes) {
+    expect(runs.find((run) => run.name === axisCheckName(axis))).toMatchObject({ conclusion: "success" });
+  }
+  const published = await readLatestReviewState(octokit, context);
+  expect(published).toMatchObject({ initialFullStatus: "completed", baseline: { head } });
+  expect(published?.pendingPublication).toBeUndefined();
+  expect(pendingPublicationRetry(published!, context, false)).toBeNull();
+});
