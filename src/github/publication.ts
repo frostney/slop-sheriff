@@ -1132,6 +1132,8 @@ export async function settleFailedInitialReview(
   octokit: OctokitClient,
   context: Pick<TrustedGitHubContext, "headSha" | "owner" | "repo" | "pullRequest">,
   owned: boolean,
+  /** The attempt's own aggregate check, which dates and names its plan. */
+  aggregate: { readonly externalId: string | null; readonly startedAt: string | null } | null = null,
 ): Promise<FailedReviewSettlement> {
   const pullRequest = await octokit.rest.pulls.get({
     owner: context.owner,
@@ -1145,13 +1147,26 @@ export async function settleFailedInitialReview(
   const state = await readLatestReviewState(octokit, context);
   const verdictOnHead = state?.baseline?.head === context.headSha &&
     state.baseline.report.scope.base === pullRequest.data.base.sha;
-  const staged = state?.pendingPublication?.identity;
+  const pending = state?.pendingPublication;
+  const staged = pending?.identity;
+  const kind = parseActiveReviewExternalId(aggregate?.externalId, {
+    baseSha: pullRequest.data.base.sha, headSha: context.headSha, pullRequest: context.pullRequest,
+  })?.kind;
+  const failure = state?.failure;
   // The retry itself checks the whole identity, the effective patch included.
-  // An earlier envelope from another stage keeps the retry from publishing.
-  const stagedReport = staged !== undefined && state?.baseline?.head !== context.headSha &&
-    (state?.failure === undefined || state.failure.failedStage === "publication") &&
+  // It publishes under no envelope, or under a publication-stage envelope for
+  // this same review; an envelope from another stage or review refuses it.
+  const stagedReport = pending !== undefined && staged !== undefined &&
+    state?.baseline?.head !== context.headSha &&
     staged.pullRequest === context.pullRequest && staged.headSha === context.headSha &&
-    staged.baseSha === pullRequest.data.base.sha;
+    staged.baseSha === pullRequest.data.base.sha &&
+    kind !== undefined && aggregate?.startedAt !== null && aggregate?.startedAt !== undefined &&
+    stagedByAttempt(pending, { kind, acceptedAt: aggregate.startedAt }) &&
+    (failure === undefined || (
+      failure.failedStage === "publication" && failure.retryEligible &&
+      failure.headSha === context.headSha && failure.baseSha === pullRequest.data.base.sha &&
+      failure.patchFingerprint === staged.patchFingerprint && failure.planKind === staged.planKind
+    ));
   const unchanged = { headMoved: false, draft, verdictOnHead, markedFailed: false, stagedReport };
   if (!owned || state?.baseline || state?.pendingPublication) return unchanged;
   if (state && state.initialFullStatus !== "debouncing" && state.initialFullStatus !== "running") {
@@ -1207,21 +1222,47 @@ export function validateReportPublicationIdentity(
 }
 
 /**
+ * A review attempt that stopped without publishing: its plan kind and when it
+ * was accepted, from the pull request's newest aggregate check (its
+ * `started_at`, which dispatch sets when it accepts or takes over the runs).
+ */
+export interface StoppedAttempt {
+  readonly kind: ActiveReviewIdentity["kind"];
+  readonly acceptedAt: string;
+}
+
+/**
+ * Whether the staged report is the stopped attempt's own: staged for the
+ * same plan kind, after the attempt was accepted. A report an
+ * earlier attempt staged and a later attempt did not replace fails this.
+ */
+function stagedByAttempt(
+  pending: NonNullable<ReviewState["pendingPublication"]>,
+  attempt: StoppedAttempt,
+): boolean {
+  const stagedAt = Date.parse(pending.stagedAt);
+  const acceptedAt = Date.parse(attempt.acceptedAt);
+  return pending.identity.planKind === attempt.kind &&
+    Number.isFinite(stagedAt) && Number.isFinite(acceptedAt) && stagedAt > acceptedAt;
+}
+
+/**
  * The staged report the publication-only retry may publish.
  *
  * After a failure at the publication stage, it is the staged report, which
  * must match the trusted review or this throws. After a review attempt that
  * stopped with no failure envelope (Eve emitted `session.failed` alone), it is
  * a staged report for exactly this review, and only once the pull request's
- * newest aggregate check was concluded as incomplete (`attemptStopped`): a
- * running review, or one completing its own publication, publishes it itself.
- * A report staged for another head or patch is not offered, and a failure at
- * any other stage resumes nothing here.
+ * newest aggregate check was concluded as incomplete (`stopped` is the attempt
+ * that check names): a running review, or one completing its own publication,
+ * publishes it itself. The report must be that attempt's own (see
+ * stagedByAttempt); one staged for another head, patch or attempt is not
+ * offered. A failure at any other stage resumes nothing here.
  */
 export function pendingPublicationRetry(
   state: ReviewState,
   context: TrustedGitHubContext,
-  attemptStopped: boolean,
+  stopped: StoppedAttempt | null,
 ): NonNullable<ReviewState["pendingPublication"]> | null {
   const pending = state.pendingPublication;
   if (!pending) return null;
@@ -1230,7 +1271,8 @@ export function pendingPublicationRetry(
     validateReportPublicationIdentity(context, pending.identity);
     return pending;
   }
-  if (!attemptStopped || state.baseline?.head === context.headSha) return null;
+  if (stopped === null || state.baseline?.head === context.headSha) return null;
+  if (!stagedByAttempt(pending, stopped)) return null;
   try {
     validateReportPublicationIdentity(context, pending.identity);
   } catch {
@@ -1534,6 +1576,8 @@ export async function concludeRunningChecks(input: {
   readonly holder: "this-attempt" | "none" | "other-attempt" | "published";
   readonly concluded: number;
   readonly failed: readonly UnconcludedCheck[];
+  /** This attempt's aggregate check, when it holds the checks. */
+  readonly aggregate?: { readonly externalId: string | null; readonly startedAt: string | null };
 }> {
   const owner = await latestCheck(input.octokit, input.context);
   if (owner === undefined) return { holder: "none", concluded: 0, failed: [] };
@@ -1557,6 +1601,7 @@ export async function concludeRunningChecks(input: {
     holder: "this-attempt",
     concluded: axes.concluded + (aggregate === true ? 1 : 0),
     failed: [...axes.failed, ...typeof aggregate === "object" ? [aggregate] : []],
+    aggregate: { externalId: owner.external_id ?? null, startedAt: owner.started_at ?? null },
   };
 }
 

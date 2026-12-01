@@ -80,6 +80,7 @@ const checkRunsSchema = z.object({
       name: z.string(),
       status: z.string(),
       conclusion: z.string().nullable().optional(),
+      started_at: z.string().nullable().optional(),
       external_id: z.string().nullable().optional(),
     }),
   ),
@@ -191,7 +192,11 @@ async function fetchActiveReviewIdentity(
     });
     if (identity) {
       // Concluded as incomplete: the attempt stopped without publishing.
-      return { identity, stopped: check.status === "completed" && check.conclusion === "action_required" };
+      const stopped = check.status === "completed" && check.conclusion === "action_required" &&
+        typeof check.started_at === "string"
+        ? { kind: identity.kind, acceptedAt: check.started_at }
+        : null;
+      return { identity, stopped };
     }
   }
   return null;
@@ -270,7 +275,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
   if (!activeReview) {
     throw new Error("No current-head review identity was found");
   }
-  const { identity: activeIdentity, stopped: attemptStopped } = activeReview;
+  const { identity: activeIdentity, stopped: stoppedAttempt } = activeReview;
   const patchFingerprint = effectivePatchFingerprint(patchFiles);
   const failure = state.kind === "valid" ? state.state.failure : undefined;
   if (failure) {
@@ -370,7 +375,7 @@ async function trustedReviewControlAuth(ctx: GitHubInboundContext) {
     config,
     context: admittedContext,
     octokit: githubAdapter(context.installationId).octokit,
-    attemptStopped,
+    stoppedAttempt,
     state,
   };
 }
@@ -644,7 +649,7 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
       // failure envelope (`session.failed` alone) after staging its report,
       // publishes the staged report and resumes nothing else.
       const pending = restored.state.kind === "valid"
-        ? pendingPublicationRetry(restored.state.state, restored.context, restored.attemptStopped)
+        ? pendingPublicationRetry(restored.state.state, restored.context, restored.stoppedAttempt)
         : null;
       if (pending || failure?.failedStage === "publication") {
         const staged = pending

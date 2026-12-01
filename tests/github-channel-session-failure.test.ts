@@ -80,7 +80,7 @@ const octokit = new Octokit({
 const eight = {
   base: "f".repeat(40),
   head: "e".repeat(40),
-  runs: [] as (Run & { readonly external_id: string })[],
+  runs: [] as (Run & { readonly external_id: string; readonly started_at?: string })[],
   comments: [] as { id: number; body: string; user: typeof botUser }[],
   writes: [] as string[],
 };
@@ -248,6 +248,8 @@ function stageOnPullRequestEight(aggregate: "stopped" | "running" | "publishing"
       id: 801,
       name: checkName,
       external_id: `known-good-review:8:${eight.base}:${eight.head}:full:initial`,
+      // Accepted before the report below was staged.
+      started_at: "2026-12-01T09:00:00.000Z",
       status: aggregateStatus,
       conclusion: incomplete ? "action_required" : aggregate === "publishing" ? "success" : null,
       output: { text: "<!-- slop-sheriff:review-attempt:delivery-8 -->" },

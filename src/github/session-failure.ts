@@ -130,7 +130,7 @@ export async function concludeFailedSession(input: {
       // failed; a replacement attempt keeps the review state it wrote.
       const settled = await settleFailedInitialReview(octokit, {
         headSha, owner: input.target.owner, pullRequest: input.target.pullRequest, repo: input.target.repo,
-      }, result.holder === "this-attempt");
+      }, result.holder === "this-attempt", result.aggregate ?? null);
       initialReviewFailed = settled.markedFailed;
       if (settled.headMoved) next = "head-moved";
       else if (next === "rerun" && settled.verdictOnHead) next = "verdict-published";

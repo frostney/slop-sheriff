@@ -11,6 +11,7 @@ import {
   publishInProgressCheck,
   readLatestReviewState,
   stageReviewPublication,
+  type StoppedAttempt,
 } from "../src/github/publication";
 import { encodeReviewState, type ReviewState } from "../src/github/review-state";
 import { concludeFailedSession, failedSessionReason, type FailedSessionEvent } from "../src/github/session-failure";
@@ -34,6 +35,7 @@ const failure: FailedSessionEvent = {
 interface Run {
   readonly id: number;
   readonly name: string;
+  readonly started_at: string | null;
   readonly head_sha: string;
   readonly external_id: string;
   status: string;
@@ -86,6 +88,7 @@ function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean } = {}) 
             name: String(body.name),
             head_sha: String(body.head_sha),
             external_id: String(body.external_id),
+            started_at: (body.started_at as string | undefined) ?? null,
             status: String(body.status),
             conclusion: (body.conclusion as string | undefined) ?? null,
             output: (body.output ?? {}) as Run["output"],
@@ -110,6 +113,12 @@ function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean } = {}) 
     },
   });
   return { comments, octokit, runs, writes };
+}
+
+/** The attempt the newest aggregate check names, as the continue route reads it. */
+function stoppedAttempt(runs: readonly Run[]): StoppedAttempt {
+  const aggregate = runs.filter((run) => run.name === checkName).sort((left, right) => right.id - left.id)[0];
+  return { kind: "full", acceptedAt: aggregate?.started_at ?? "" };
 }
 
 const context: TrustedGitHubContext = {
@@ -172,6 +181,8 @@ test("a report staged before a session-only failure is offered to, and published
       baseline: null, updatedAt: "2026-12-01T10:00:00.000Z",
     } as ReviewState),
   });
+  // A real attempt stages its report long after dispatch accepted it.
+  await Bun.sleep(5);
   await stageReviewPublication({ context, identity, octokit, report });
 
   const posted: string[] = [];
@@ -194,9 +205,11 @@ test("a report staged before a session-only failure is offered to, and published
 
   // The retry takes the staged report only once the attempt stopped (its
   // aggregate check reads as incomplete), and only for the exact review.
-  expect(pendingPublicationRetry(failed!, context, false)).toBeNull();
-  expect(pendingPublicationRetry(failed!, { ...context, patchFingerprint: "d".repeat(64) }, true)).toBeNull();
-  expect(pendingPublicationRetry(failed!, context, true)?.report).toEqual(report);
+  const stopped = stoppedAttempt(runs);
+  expect(pendingPublicationRetry(failed!, context, null)).toBeNull();
+  expect(pendingPublicationRetry(failed!, { ...context, patchFingerprint: "d".repeat(64) }, stopped)).toBeNull();
+  expect(pendingPublicationRetry(failed!, context, { ...stopped, kind: "delta" })).toBeNull();
+  expect(pendingPublicationRetry(failed!, context, stopped)?.report).toEqual(report);
 
   const before = writes.length;
   await publishPendingReview({ config: parseReviewConfig(""), context, octokit });
@@ -212,7 +225,7 @@ test("a report staged before a session-only failure is offered to, and published
   const published = await readLatestReviewState(octokit, context);
   expect(published).toMatchObject({ initialFullStatus: "completed", baseline: { head } });
   expect(published?.pendingPublication).toBeUndefined();
-  expect(pendingPublicationRetry(published!, context, true)).toBeNull();
+  expect(pendingPublicationRetry(published!, context, stopped)).toBeNull();
 });
 
 async function stageThenFail(
@@ -233,6 +246,7 @@ async function stageThenFail(
       baseline: null, updatedAt: "2026-12-01T10:00:00.000Z", ...state,
     } as ReviewState),
   });
+  await Bun.sleep(5);
   await stageReviewPublication({ context, identity, octokit: github.octokit, report });
   const posted: string[] = [];
   await concludeFailedSession({
@@ -256,7 +270,7 @@ test("a staged report is not offered when an earlier failure at another stage ke
   } as Partial<ReviewState>);
   const state = await readLatestReviewState(github.octokit, context);
   expect(state?.failure?.failedStage).toBe("axes");
-  expect(pendingPublicationRetry(state!, context, true)).toBeNull();
+  expect(pendingPublicationRetry(state!, context, stoppedAttempt(github.runs))).toBeNull();
   // So the comment asks for a full review instead of offering `continue`.
   expect(posted).toEqual([failedSessionReason(failure)]);
 });
@@ -266,5 +280,42 @@ test("a staged report is not offered while the attempt's aggregate check could n
   const github = fakeGitHub({ rejectAggregateUpdate: true });
   const posted = await stageThenFail(github);
   expect(github.runs.find((run) => run.name === checkName)?.status).toBe("in_progress");
+  expect(posted).toEqual([failedSessionReason(failure)]);
+});
+
+test("a report an earlier attempt staged is not offered or published after a later attempt stops", async () => {
+  // Attempt 1 staged its report and stopped; a maintainer then asked for a
+  // manual full review instead, which took new checks and stopped in its axes
+  // before it staged anything.
+  const github = fakeGitHub();
+  expect(await stageThenFail(github)).toEqual([failedSessionReason(failure, "publish-staged")]);
+  await Bun.sleep(5);
+  await publishInProgressCheck({
+    activeAxes: reviewAxes,
+    attempt: "delivery-2",
+    context,
+    octokit: github.octokit,
+    review: { kind: "full", reason: "manual" },
+  });
+  const posted: string[] = [];
+  await concludeFailedSession({
+    event: failure,
+    octokitFor: () => github.octokit,
+    postComment: async (body) => { posted.push(body); },
+    target: { headSha: head, installationId: 1, owner: "acme", pullRequest: 7, repo: "widget", reviewAttempt: "delivery-2" },
+  });
+  expect(posted).toEqual([failedSessionReason(failure)]);
+  const state = await readLatestReviewState(github.octokit, context);
+  expect(state?.pendingPublication).toBeDefined();
+  expect(pendingPublicationRetry(state!, context, stoppedAttempt(github.runs))).toBeNull();
+});
+
+test("a stale publication-stage envelope from another head does not make the staged report's offer", async () => {
+  // A publication failure on an earlier head left its envelope; this attempt
+  // staged its own report and then stopped. The route would refuse the envelope.
+  const github = fakeGitHub();
+  const posted = await stageThenFail(github, {
+    failure: { ...identityEnvelope, headSha: "d".repeat(40), failedStage: "publication" },
+  } as Partial<ReviewState>);
   expect(posted).toEqual([failedSessionReason(failure)]);
 });
