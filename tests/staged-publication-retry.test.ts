@@ -8,11 +8,13 @@ import {
   axisCheckName,
   checkName,
   pendingPublicationRetry,
+  publishFailClosedCheck,
   reopenStagedAttempt,
   publishInProgressCheck,
   readLatestReviewState,
   reviewAttemptOf,
   stageReviewPublication,
+  writeReviewFailureState,
   type StoppedAttempt,
 } from "../src/github/publication";
 import { encodeReviewState, type ReviewState } from "../src/github/review-state";
@@ -642,4 +644,34 @@ test("a retry that cannot recheck its admitted report writes nothing", async () 
     config: parseReviewConfig(""), context, octokit: github.octokit, admitted: { pending: admitted, failure: null },
   })).rejects.toBeInstanceOf(StaleRetryError);
   expect(github.writes.length).toBe(before);
+});
+
+test("an ordinary publication-stage turn failure still lets continue publish the attempt's staged report", async () => {
+  // The turn failed while publishing: telemetry records the publication
+  // envelope, then the generic writer concludes the aggregate, with no owner marker.
+  const github = fakeGitHub();
+  await publishInProgressCheck({
+    activeAxes: reviewAxes, attempt: "delivery-1", context, octokit: github.octokit,
+    review: { kind: "full", reason: "initial" },
+  });
+  github.comments.push({ id: 900, body: encodeReviewState({
+    schemaVersion: 2, app: "known-good-review", pullRequest: 7, initialFullStatus: "running",
+    baseline: null, updatedAt: "2026-12-01T10:00:00.000Z",
+  } as ReviewState) });
+  await stageReviewPublication({ attempt: "delivery-1", context, identity, octokit: github.octokit, report });
+  await writeReviewFailureState({
+    context, octokit: github.octokit,
+    failure: { ...identityEnvelope, failedStage: "publication" } as Parameters<typeof writeReviewFailureState>[0]["failure"],
+  });
+  await publishFailClosedCheck({ context, message: "Publication failed.", octokit: github.octokit });
+  expect(reviewAttemptOf(github.runs.find((run) => run.name === checkName)?.output.text)).toBeNull();
+
+  const state = await readLatestReviewState(github.octokit, context);
+  const admitted = pendingPublicationRetry(state!, context, null);
+  expect(admitted?.attempt).toBe("delivery-1");
+  await publishPendingReview({
+    config: parseReviewConfig(""), context, octokit: github.octokit,
+    admitted: { pending: admitted!, failure: state!.failure ?? null },
+  });
+  expect(await readLatestReviewState(github.octokit, context)).toMatchObject({ baseline: { head, report } });
 });

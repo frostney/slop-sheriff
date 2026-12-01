@@ -41,7 +41,11 @@ export async function publishPendingReview(input: {
 }) {
   let pending: NonNullable<ReviewState["pendingPublication"]> | ReportAssemblyState;
   if (input.admitted) {
-    const attempt = input.admitted.pending.attempt;
+    // A report retried with no failure envelope is bound to the stopped
+    // attempt that owns the aggregate. Under a publication-stage envelope, the
+    // envelope is what admits it, and the turn-failure writer leaves the
+    // aggregate without an owner marker, as before attempts were recorded.
+    const attempt = input.admitted.failure === null ? input.admitted.pending.attempt : undefined;
     let state: ReviewState | null;
     let owner: string | null = null;
     try {
