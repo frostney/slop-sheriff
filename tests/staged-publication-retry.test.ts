@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Octokit } from "@octokit/rest";
-import { publishPendingReview } from "../agent/lib/publish-review";
+import { publishPendingReview, StaleRetryError } from "../agent/lib/publish-review";
 import { parseReviewConfig } from "../src/config/review-config";
 import { reviewBotLogin } from "../src/github/comment-identity";
 import { requestsManualFullReview, reviewControlResponse } from "../src/github/manual-full";
@@ -47,6 +47,8 @@ interface Run {
 const botUser = { id: 123, login: reviewBotLogin, type: "Bot" };
 
 function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean; prState?: "open" | "closed" } = {}) {
+  /** Set to make GitHub reject updates of the review state comment. */
+  const control = { rejectStateWrites: false };
   const runs: Run[] = [];
   const comments: { id: number; body: string }[] = [];
   const writes: string[] = [];
@@ -74,6 +76,9 @@ function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean; prState
         if (method === "PATCH" && edited) {
           const comment = comments.find((candidate) => candidate.id === Number(edited[1]));
           if (!comment) return Response.json({ message: "Not Found" }, { status: 404 });
+          if (control.rejectStateWrites && comment.id === 900) {
+            return Response.json({ message: "Server Error" }, { status: 500 });
+          }
           comment.body = String(body.body);
           return Response.json({ ...comment, user: botUser });
         }
@@ -114,7 +119,7 @@ function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean; prState
       },
     },
   });
-  return { comments, octokit, runs, writes };
+  return { comments, control, octokit, runs, writes };
 }
 
 /** The attempt the newest aggregate check names, as the continue route reads it. */
@@ -275,6 +280,7 @@ test("a staged report is not offered when an earlier failure at another stage ke
   expect(pendingPublicationRetry(state!, context, stoppedAttempt(github.runs))).toBeNull();
   // So the comment asks for a full review instead of offering `continue`.
   expect(posted).toEqual([failedSessionReason(failure)]);
+  expect(posted[0]).not.toContain("continue");
 });
 
 test("a staged report is not offered while the attempt's aggregate check could not be concluded", async () => {
@@ -283,6 +289,7 @@ test("a staged report is not offered while the attempt's aggregate check could n
   const posted = await stageThenFail(github);
   expect(github.runs.find((run) => run.name === checkName)?.status).toBe("in_progress");
   expect(posted).toEqual([failedSessionReason(failure)]);
+  expect(posted[0]).not.toContain("continue");
 });
 
 test("a report an earlier attempt staged is not offered or published after a later attempt stops", async () => {
@@ -370,7 +377,9 @@ test("a verdict for the same head against an earlier base does not strand the cu
 
 test("a closed pull request is not offered the publication-only retry", async () => {
   const github = fakeGitHub({ prState: "closed" });
-  expect(await stageThenFail(github)).toEqual([failedSessionReason(failure)]);
+  const posted = await stageThenFail(github);
+  expect(posted).toEqual([failedSessionReason(failure)]);
+  expect(posted[0]).not.toContain("continue");
 });
 
 test("publication stops if the staged report or the checks' owner changed after the retry admitted it", async () => {
@@ -380,7 +389,17 @@ test("publication stops if the staged report or the checks' owner changed after 
   const admitted = pendingPublicationRetry(admittedState!, context, stoppedAttempt(github.runs));
   expect(admitted).not.toBeNull();
   const config = parseReviewConfig("");
-  const admittedRecord = { stagedAt: admitted!.stagedAt, attempt: admitted!.attempt };
+  const admittedRecord = { stagedAt: admitted!.stagedAt, attempt: admitted!.attempt, failedStage: null };
+
+  // A failure envelope recorded after admission makes it stale too.
+  const envelope = github.comments.find((comment) => comment.id === 900)!;
+  const original = envelope.body;
+  envelope.body = encodeReviewState({
+    ...admittedState!, failure: { ...identityEnvelope, failedStage: "axes" },
+  } as ReviewState);
+  await expect(publishPendingReview({ config, context, octokit: github.octokit, admitted: admittedRecord }))
+    .rejects.toBeInstanceOf(StaleRetryError);
+  envelope.body = original;
 
   // Another attempt took over the checks after admission.
   await publishInProgressCheck({
@@ -390,13 +409,122 @@ test("publication stops if the staged report or the checks' owner changed after 
   const before = github.writes.length;
   await expect(publishPendingReview({ config, context, octokit: github.octokit, admitted: admittedRecord }))
     .rejects.toThrow("took over the checks");
+  await expect(publishPendingReview({ config, context, octokit: github.octokit, admitted: admittedRecord }))
+    .rejects.toBeInstanceOf(StaleRetryError);
   // A replacement report staged since then is not the admitted one either.
   await Bun.sleep(5);
   await stageReviewPublication({ attempt: "delivery-2", context, identity, octokit: github.octokit, report });
   const afterStage = github.writes.length;
   await expect(publishPendingReview({ config, context, octokit: github.octokit, admitted: admittedRecord }))
-    .rejects.toThrow("staged report changed");
+    .rejects.toThrow("staged report or its failure changed");
   // Neither refusal wrote anything.
   expect(github.writes.slice(before, afterStage).every((write) => write.includes("/issues/"))).toBe(true);
   expect(github.writes.length).toBe(afterStage);
+});
+
+test("an attempt that stopped after its verdict check but before its state is offered the retry that finishes it", async () => {
+  const github = fakeGitHub();
+  await publishInProgressCheck({
+    activeAxes: reviewAxes, attempt: "delivery-1", context, octokit: github.octokit,
+    review: { kind: "full", reason: "initial" },
+  });
+  github.comments.push({ id: 900, body: encodeReviewState({
+    schemaVersion: 2, app: "known-good-review", pullRequest: 7, initialFullStatus: "running",
+    baseline: null, updatedAt: "2026-12-01T10:00:00.000Z",
+  } as ReviewState) });
+  await Bun.sleep(5);
+  await stageReviewPublication({ attempt: "delivery-1", context, identity, octokit: github.octokit, report });
+  // Publication updates the checks, then GitHub rejects the state write.
+  github.control.rejectStateWrites = true;
+  await expect(publishPendingReview({ config: parseReviewConfig(""), context, octokit: github.octokit })).rejects.toThrow();
+  github.control.rejectStateWrites = false;
+  expect(github.runs.find((run) => run.name === checkName)).toMatchObject({ status: "completed", conclusion: "success" });
+
+  // The session then ends as failed: the aggregate is reopened as incomplete
+  // under this attempt, and the comment offers to finish the publication.
+  const posted: string[] = [];
+  await concludeFailedSession({
+    event: failure,
+    octokitFor: () => github.octokit,
+    postComment: async (body) => { posted.push(body); },
+    target: { headSha: head, installationId: 1, owner: "acme", pullRequest: 7, repo: "widget", reviewAttempt: "delivery-1" },
+  });
+  expect(posted).toEqual([failedSessionReason(failure, "publish-staged")]);
+  const aggregate = github.runs.find((run) => run.name === checkName);
+  expect(aggregate).toMatchObject({ status: "completed", conclusion: "action_required" });
+  expect(reviewAttemptOf(aggregate?.output.text)).toBe("delivery-1");
+  const state = await readLatestReviewState(github.octokit, context);
+  const admitted = pendingPublicationRetry(state!, context, stoppedAttempt(github.runs));
+  expect(admitted?.report).toEqual(report);
+  await publishPendingReview({
+    config: parseReviewConfig(""), context, octokit: github.octokit,
+    admitted: { stagedAt: admitted!.stagedAt, attempt: admitted!.attempt, failedStage: null },
+  });
+  expect(await readLatestReviewState(github.octokit, context)).toMatchObject({ baseline: { head } });
+
+  // Another attempt's half-published report is not this attempt's to reopen.
+  const other = fakeGitHub();
+  await publishInProgressCheck({
+    activeAxes: reviewAxes, attempt: "delivery-1", context, octokit: other.octokit,
+    review: { kind: "full", reason: "initial" },
+  });
+  other.comments.push({ id: 900, body: encodeReviewState({
+    schemaVersion: 2, app: "known-good-review", pullRequest: 7, initialFullStatus: "running",
+    baseline: null, updatedAt: "2026-12-01T10:00:00.000Z",
+  } as ReviewState) });
+  await stageReviewPublication({ attempt: "delivery-1", context, identity, octokit: other.octokit, report });
+  other.control.rejectStateWrites = true;
+  await expect(publishPendingReview({ config: parseReviewConfig(""), context, octokit: other.octokit })).rejects.toThrow();
+  other.control.rejectStateWrites = false;
+  const otherPosted: string[] = [];
+  await concludeFailedSession({
+    event: failure,
+    octokitFor: () => other.octokit,
+    postComment: async (body) => { otherPosted.push(body); },
+    target: { headSha: head, installationId: 1, owner: "acme", pullRequest: 7, repo: "widget", reviewAttempt: "delivery-2" },
+  });
+  expect(otherPosted).toEqual([failedSessionReason(failure, "verdict-published")]);
+  expect(other.runs.find((run) => run.name === checkName)).toMatchObject({ conclusion: "success" });
+});
+
+test("a published retry reports each axis by its own coverage, and leaves an earlier comparison's incomplete axis alone", async () => {
+  // A report that skips one axis; every axis was left incomplete by an attempt that ran them all.
+  const skipped = reviewAxes[reviewAxes.length - 1]!;
+  const active = reviewAxes.filter((axis) => axis !== skipped);
+  const github = fakeGitHub();
+  await publishInProgressCheck({
+    activeAxes: reviewAxes, attempt: "delivery-1", context, octokit: github.octokit,
+    review: { kind: "full", reason: "initial" },
+  });
+  github.comments.push({ id: 900, body: encodeReviewState({
+    schemaVersion: 2, app: "known-good-review", pullRequest: 7, initialFullStatus: "running",
+    baseline: null, updatedAt: "2026-12-01T10:00:00.000Z",
+  } as ReviewState) });
+  await Bun.sleep(5);
+  const partial = {
+    ...report, verdict: "REQUEST_CHANGES",
+    coverage: { ...report.coverage, activeAxes: active, skippedAxes: [{ name: skipped, reason: "Does not apply to this change." }] },
+  } as ReviewReport;
+  await stageReviewPublication({
+    attempt: "delivery-1", context, identity: { ...identity, activeAxes: active }, octokit: github.octokit, report: partial,
+  });
+  await concludeFailedSession({
+    event: failure, octokitFor: () => github.octokit, postComment: async () => {},
+    target: { headSha: head, installationId: 1, owner: "acme", pullRequest: 7, repo: "widget", reviewAttempt: "delivery-1" },
+  });
+  const incompleteSkip = github.runs.find((run) => run.name === axisCheckName(skipped));
+  expect(incompleteSkip).toMatchObject({ conclusion: "action_required" });
+  const state = await readLatestReviewState(github.octokit, context);
+  const admitted = pendingPublicationRetry(state!, context, stoppedAttempt(github.runs));
+  await publishPendingReview({
+    config: parseReviewConfig(""), context, octokit: github.octokit,
+    admitted: { stagedAt: admitted!.stagedAt, attempt: admitted!.attempt, failedStage: null },
+  });
+  for (const axis of active) {
+    expect([axis, github.runs.find((run) => run.name === axisCheckName(axis))?.conclusion]).toEqual([axis, "success"]);
+  }
+  // The skipped axis was not this report's to run: its earlier incomplete
+  // check stays, and the skip has a check of its own, newest first.
+  const skipRuns = github.runs.filter((run) => run.name === axisCheckName(skipped)).sort((a, b) => b.id - a.id);
+  expect(skipRuns.map((run) => run.conclusion)).toEqual(["skipped", "action_required"]);
 });

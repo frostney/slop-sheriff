@@ -297,8 +297,13 @@ the pull request's newest aggregate check reads as incomplete and names that
 attempt; a running review, or one completing its own publication, is left to
 publish it. The retry accepts such a report only when it matches the trusted
 review, effective patch included, and resumes no other stage. It stops before
-writing if the stored report or the aggregate's owner changed after it
-admitted the report; a takeover after that check is the race #57 covers.
+writing, and only replies, if the stored report, its failure envelope or the
+aggregate's owner changed after it admitted the report; a takeover after that
+check is the race #57 covers. When the attempt stopped after publication
+updated its verdict check but before the review state was saved, the handler
+reopens that aggregate as incomplete under the attempt, so the same retry
+finishes the write. Publication replaces an axis check left incomplete only
+for an axis the report covers; a skipped axis gets a check of its own.
 Otherwise the comment asks for
 a manual full review only when the handler found no other attempt running, no
 verdict published for that head on the current base, the pull request still

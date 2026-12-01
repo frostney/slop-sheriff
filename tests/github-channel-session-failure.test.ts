@@ -87,6 +87,9 @@ const eight = {
   runs: [] as (Run & { readonly external_id: string; readonly started_at?: string })[],
   comments: [] as { id: number; body: string; user: typeof botUser }[],
   writes: [] as string[],
+  /** When set, another attempt takes over the aggregate after it is first read. */
+  takeover: false,
+  aggregateReads: 0,
 };
 
 async function pullRequestEight(url: URL, method: string, init?: RequestInit): Promise<Response | null> {
@@ -122,6 +125,10 @@ async function pullRequestEight(url: URL, method: string, init?: RequestInit): P
     return Response.json(comment);
   }
   if (method === "GET" && path === `/repos/acme/widget/commits/${eight.head}/check-runs`) {
+    if (url.searchParams.get("check_name") === checkName && ++eight.aggregateReads > 1 && eight.takeover) {
+      const aggregate = eight.runs.find((run) => run.id === 801);
+      if (aggregate) aggregate.output = { text: "<!-- slop-sheriff:review-attempt:delivery-9 -->" };
+    }
     const matching = eight.runs.filter((run) => run.name === url.searchParams.get("check_name"));
     // Octokit's paginator reads the response URL.
     return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching }), "url", { value: url.href });
@@ -305,6 +312,8 @@ function stageOnPullRequestEight(aggregate: "stopped" | "running" | "publishing"
     });
   }
   eight.writes.length = 0;
+  eight.takeover = false;
+  eight.aggregateReads = 0;
 }
 
 async function commentOnPullRequestEight(body: string) {
@@ -377,6 +386,16 @@ test("`@slop-sheriff continue` leaves a staged report to the review that is stil
     expect([aggregate, eight.writes]).toEqual([aggregate, []]);
     expect(eight.runs).toEqual(before);
   }
+});
+
+test("`@slop-sheriff continue` admitted before another attempt took over writes nothing and says so", async () => {
+  stageOnPullRequestEight("stopped");
+  eight.takeover = true;
+  const sends = await commentOnPullRequestEight("@slop-sheriff continue");
+  expect(sends).toEqual([]);
+  // No check was written, the replacement's least of all; only the reply was posted.
+  expect(eight.writes).toEqual(["POST /repos/acme/widget/issues/8/comments"]);
+  expect(eight.comments.at(-1)?.body).toContain("Nothing was published");
 });
 
 test("`@slop-sheriff continue` reads only the newest aggregate: an older stopped one for this base admits nothing", async () => {

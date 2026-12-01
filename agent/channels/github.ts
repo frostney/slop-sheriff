@@ -52,7 +52,7 @@ import {
   withFreshReviewSessions,
 } from "../../src/github/session-routing";
 import { concludeFailedSession } from "../../src/github/session-failure";
-import { publishPendingReview } from "../lib/publish-review";
+import { publishPendingReview, StaleRetryError } from "../lib/publish-review";
 import { currentReviewReportState } from "../lib/review-report";
 
 const supportedActions = new Set([
@@ -655,10 +655,19 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
               context: restored.context,
               octokit: restored.octokit,
               ...(staged ? { staged } : {}),
-              ...(pending ? { admitted: { stagedAt: pending.stagedAt, attempt: pending.attempt } } : {}),
+              ...(pending ? {
+                admitted: { stagedAt: pending.stagedAt, attempt: pending.attempt, failedStage: failure?.failedStage ?? null },
+              } : {}),
             });
           } catch (error) {
             console.error("known-good-review publication retry failed", error);
+            if (error instanceof StaleRetryError) {
+              // Another attempt or failure owns the checks now; leave them be.
+              await ctx.thread.post(
+                "Nothing was published: the staged report, its failure or the review checks changed after this retry was accepted. The newer review keeps its checks.",
+              );
+              return null;
+            }
             try {
               await publishFailClosedCheck({
                 context: restored.context,

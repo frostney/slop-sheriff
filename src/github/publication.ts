@@ -486,8 +486,13 @@ async function upsertAxisCheck(input: {
   const name = axisCheckName(input.axis);
   const existing = await latestCheck(input.octokit, input.context, name);
   const completed = input.conclusion !== null;
-  const replace = input.replaceIncomplete === true && existing?.conclusion === "action_required";
-  if (existing?.status === "completed" && completed && !replace) {
+  const incomplete = input.replaceIncomplete === true && existing?.conclusion === "action_required";
+  // An axis the report covers replaces its own incomplete check. An axis it
+  // skips was never this attempt's to run, so the incomplete check is an
+  // earlier comparison's: it stays, and the skip gets a check of its own.
+  const replace = incomplete && input.conclusion !== "skipped";
+  const fresh = incomplete && input.conclusion === "skipped";
+  if (existing?.status === "completed" && completed && !replace && !fresh) {
     return;
   }
   const common = {
@@ -506,7 +511,7 @@ async function upsertAxisCheck(input: {
       summary: input.summary,
     },
   };
-  if (existing && (existing.status !== "completed" || replace)) {
+  if (existing && !fresh && (existing.status !== "completed" || replace)) {
     await input.octokit.rest.checks.update({
       ...common,
       check_run_id: existing.id,
@@ -1650,7 +1655,27 @@ export async function concludeRunningChecks(input: {
   // it concluded the aggregate as incomplete itself (the marker is kept), so a
   // second pass can still reach an axis whose first update was rejected.
   const incomplete = owner.status !== "completed" || owner.conclusion === "action_required";
-  if (!incomplete) return { holder: "published", concluded: 0, failed: [] };
+  if (!incomplete) {
+    // Publication writes the checks before the review state. When this
+    // attempt's verdict check landed but its state did not, the staged report
+    // is still this attempt's and no baseline covers it: reopen the aggregate
+    // as incomplete under this attempt, so the publication-only retry can
+    // finish the write.
+    if (input.attempt === null || !await stoppedMidPublication(input.octokit, input.context, input.attempt)) {
+      return { holder: "published", concluded: 0, failed: [] };
+    }
+    const reopened = await concludeRunningAggregateCheck({
+      ...input,
+      existing: owner,
+      message: "Publication stopped after the verdict check and before the review state was saved.",
+    }).catch((error: unknown) => unconcludedCheck(owner.name, error));
+    return {
+      holder: "this-attempt",
+      concluded: reopened === true ? 1 : 0,
+      failed: typeof reopened === "object" ? [reopened] : [],
+      aggregate: { externalId: owner.external_id ?? null, startedAt: owner.started_at ?? null, attempt: input.attempt },
+    };
+  }
   if (reviewAttemptOf(owner.output?.text) !== input.attempt) {
     // An attempt that ended incomplete itself leaves nothing running to defer to.
     return { holder: owner.status === "completed" ? "none" : "other-attempt", concluded: 0, failed: [] };
@@ -1668,6 +1693,22 @@ export async function concludeRunningChecks(input: {
     failed: [...axes.failed, ...typeof aggregate === "object" ? [aggregate] : []],
     aggregate: { externalId: owner.external_id ?? null, startedAt: owner.started_at ?? null, attempt: input.attempt },
   };
+}
+
+/**
+ * Whether this attempt stopped between publishing its verdict check and saving
+ * the review state: the state still holds the report it staged for this head,
+ * and no baseline covers that comparison.
+ */
+async function stoppedMidPublication(
+  octokit: OctokitClient,
+  context: CheckTarget,
+  attempt: string,
+): Promise<boolean> {
+  const state = await readLatestReviewState(octokit, context);
+  const pending = state?.pendingPublication;
+  return pending !== undefined && pending.attempt === attempt && pending.identity.headSha === context.headSha &&
+    !publishedForComparison(state, context.headSha, pending.identity.baseSha);
 }
 
 async function concludeRunningAggregateCheck(input: {

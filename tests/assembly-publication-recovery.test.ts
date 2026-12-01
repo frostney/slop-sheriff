@@ -10,6 +10,7 @@ import { advanceReviewRecovery, beginReviewRecovery, type ReviewRecoveryState } 
 import { withTrustedReviewContext } from "../src/github/trusted-context";
 import { authenticatedEvidenceSandbox } from "../src/review/authenticated-evidence";
 import { writeLaneCheckpoint } from "../src/review/lane-checkpoint";
+import { decodeReviewState } from "../src/github/review-state";
 
 // Keep Eve's durable state and GitHub HTTP injectable; execute the real tool,
 // canonical assembler, signed checkpoint reader, and publication staging path.
@@ -30,9 +31,11 @@ test("staging failure retains reconciliation work until GitHub has the report", 
   }), { stage: "axes-complete", completedAxes: identity.activeAxes });
   let rejectWrite = true;
   let writes = 0;
+  const bodies: string[] = [];
   const octokit = new Octokit({ request: { fetch: async (_resource: Request | string | URL, init?: RequestInit) => {
     if ((init?.method ?? "GET") === "GET") return Response.json([]);
     writes += 1;
+    bodies.push(String((JSON.parse(String(init?.body)) as { body?: string }).body ?? ""));
     if (rejectWrite) return Response.json({ message: "temporary fixture failure" }, { status: 503 });
     return Response.json({ id: 1 });
   } } });
@@ -67,7 +70,8 @@ test("staging failure retains reconciliation work until GitHub has the report", 
     if (!execute) throw new Error("Assembly tool must have an executor");
     const auth = withTrustedReviewContext({
       principalId: "fixture", principalType: "user", authenticator: "github",
-      attributes: { installation_id: "1", repository: "acme/repo", pull_request_number: "1" },
+      // The dispatch's GitHub delivery id names the review attempt.
+      attributes: { installation_id: "1", repository: "acme/repo", pull_request_number: "1", delivery_id: "delivery-assembly" },
     }, {
       ...identity, configSource: "", event: "opened", repositoryDatabaseId: 1, repositoryCreatedAt: 0,
       plan: JSON.stringify({ ...identity, kind: "full" }), reviewFiles: [],
@@ -81,6 +85,9 @@ test("staging failure retains reconciliation work until GitHub has the report", 
     expect(await execute({ draft }, ctx)).toMatchObject({ staged: true, recoveryStage: "report-reconciled" });
     expect(recovery?.stage).toBe("report-reconciled");
     expect(writes).toBe(2);
+    // The staged report records the attempt that staged it, which the
+    // publication-only retry later matches against the stopped check.
+    expect(decodeReviewState(bodies[1] ?? "")?.pendingPublication?.attempt).toBe("delivery-assembly");
   } finally {
     for (const mock of [readReport, writeReport, readRecovery, writeRecovery, readIdentity, adapter]) mock.mockRestore();
     if (secret === undefined) delete process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY;
