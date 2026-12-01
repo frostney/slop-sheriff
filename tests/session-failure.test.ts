@@ -635,12 +635,15 @@ test("a failed session with no pull request concludes nothing it cannot tell apa
   const runs = runningReviewChecks();
   const { octokit, updates } = fakeGitHub(runs);
   const comments: string[] = [];
+  let clients = 0;
   await concludeFailedSession({
     event: recordedFailure,
-    octokitFor: () => octokit,
+    octokitFor: () => { clients += 1; return octokit; },
     postComment: async (body) => { comments.push(body); },
     target: { ...target, pullRequest: null },
   });
+  // The handler stops before it reads any check, so no run can be mistaken for its own.
+  expect(clients).toBe(0);
   expect(updates).toEqual([]);
   expect(runs.every((run) => run.status === "in_progress")).toBe(true);
   expect(comments).toEqual([failedSessionReason(recordedFailure)]);

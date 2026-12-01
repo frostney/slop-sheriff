@@ -342,8 +342,10 @@ async function upsertCheck(
   report: ReviewReport,
   config: Pick<ReviewConfig, "blocking" | "profile"> & Partial<Pick<ReviewConfig, "personality">>,
   forcedConclusion?: "action_required",
+  /** The aggregate run a caller already selected for this write, if any. */
+  selected?: Awaited<ReturnType<typeof latestCheck>> | null,
 ) {
-  const existing = await latestCheck(octokit, context);
+  const existing = selected === undefined ? await latestCheck(octokit, context) : selected ?? undefined;
   const common = {
     owner: context.owner,
     repo: context.repo,
@@ -1494,12 +1496,14 @@ export async function publishFailClosedCheck(input: {
     verifiedClaims: [],
     limitations: [input.message],
   };
+  // Write the run the early return above was decided on.
   const check = await upsertCheck(
     input.octokit,
     input.context,
     report,
     { blocking: true, profile: "balanced" },
     "action_required",
+    existing ?? null,
   );
   return (
     check.html_url ??

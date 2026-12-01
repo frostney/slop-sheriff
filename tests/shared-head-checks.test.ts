@@ -44,6 +44,7 @@ function fakeGitHub() {
   const comments = new Map<number, { id: number; body: string }[]>([[7, []], [8, []]]);
   let nextId = 1;
   let completions = 0;
+  let laterPages = 0;
   const octokit = new Octokit({
     request: {
       fetch: async (resource: Request | string | URL, init?: RequestInit) => {
@@ -80,10 +81,20 @@ function fakeGitHub() {
           // GitHub's default `filter=latest` keeps every unfinished run but only
           // the most recently completed one of each name.
           const newest = Math.max(...named.map((run) => run.completedAt ?? -1));
-          const visible = url.searchParams.get("filter") === "all"
+          const visible = (url.searchParams.get("filter") === "all"
             ? named
-            : named.filter((run) => run.completedAt === null || run.completedAt === newest);
-          return Object.defineProperty(Response.json({ total_count: visible.length, check_runs: visible }), "url", { value: url.href });
+            : named.filter((run) => run.completedAt === null || run.completedAt === newest))
+            .sort((left, right) => right.id - left.id);
+          // One run per page, newest first, so PR 8's newer run comes first and
+          // PR 7's own run is only reachable by following GitHub's `next` link.
+          const page = Number(url.searchParams.get("page") ?? "1");
+          if (page > 1) laterPages += 1;
+          const next = new URL(url.href);
+          next.searchParams.set("page", String(page + 1));
+          return Object.defineProperty(Response.json(
+            { total_count: visible.length, check_runs: visible.slice(page - 1, page) },
+            page < visible.length ? { headers: { link: `<${next.href}>; rel="next"` } } : {},
+          ), "url", { value: url.href });
         }
         if (method === "POST" && url.pathname === "/repos/acme/widget/check-runs") {
           const run: Run = {
@@ -113,7 +124,7 @@ function fakeGitHub() {
       },
     },
   });
-  return { comments, octokit, runs };
+  return { comments, octokit, runs, laterPages: () => laterPages };
 }
 
 const botUser = { id: 123, login: reviewBotLogin, type: "Bot" };
@@ -204,7 +215,10 @@ test("pull requests that share a head commit each keep their own checks, attempt
   // PR 8's later completion hides PR 7's completed run from `filter=latest`;
   // PR 7 still finds it and adds no second incomplete check.
   const before = runs.length;
+  const pagesBefore = github.laterPages();
   await publishFailClosedCheck({ context: context(7), octokit, message: "Review stopped." });
   expect(runs).toHaveLength(before);
+  // PR 7's run sat behind PR 8's newer one, on a later page.
+  expect(github.laterPages()).toBeGreaterThan(pagesBefore);
   expect(ownRuns(8).every((run) => run.conclusion === "success")).toBe(true);
 });
