@@ -110,11 +110,13 @@ function logCompletedModel(
   observation: PendingGatewayTelemetry,
   generation: ReconciledGatewayTelemetry | null,
 ): void {
-  const observedModel = observation.actualModel;
-  const actualModel = generation?.actualModel ?? (
-    observedModel && `${observation.provider}/${observedModel}` !== observation.requestedModel
-      ? observedModel : observation.requestedModel
-  );
+  // This record takes the served model only from the Gateway generation
+  // lookup, because the SDK reports the requested model id even after a
+  // Gateway fallback. A call without a generationId is logged at once with no
+  // served model; calls with one wait for the lookup. A routing record, where
+  // the call produced one, carries the same generationId, and its
+  // `fallbackUsed` is the one to use (docs/architecture.md).
+  const actualModel = generation?.actualModel ?? null;
   console.info(
     JSON.stringify({
       event: "known-good-review.model.completed",
@@ -129,7 +131,7 @@ function logCompletedModel(
       memoryPolicyHash: observation.memoryPolicyHash,
       requestedModel: observation.requestedModel,
       actualModel,
-      fallbackUsed: actualModel !== observation.requestedModel,
+      fallbackUsed: actualModel === null ? null : actualModel !== observation.requestedModel,
       provider: generation?.provider ?? observation.provider ?? null,
       generationId: observation.generationId || null,
       inputTokens: generation?.inputTokens ?? observation.inputTokens,
