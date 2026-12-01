@@ -30,7 +30,7 @@ const auth = {
   attributes: { [routingAttribute]: `
 model: openai/gpt-5.6-sol
 agents:
-  deduplication: moonshotai/kimi-k3, openai/gpt-5.6-sol
+  deduplication: anthropic/claude-opus-5.5, openai/gpt-5.6-sol, openai/gpt-6.1-sol
 ` },
 };
 
@@ -79,6 +79,27 @@ function resolveModel(context: ContextContainer, messages: readonly ModelMessage
   return { ...rest, model: model.modelId };
 }
 
+// A catalog entry in the shape AI Gateway's /v1/models/catalog returned on 30 Nov 2026.
+const catalogEntry = (slug: string) => ({ slug, providers: [{ provider: slug.split("/")[0], providerModelId: slug.split("/")[1],
+  contextWindowTokens: 1_050_000, maxOutputTokens: 128_000, tags: ["tool-use"] }] });
+const catalog = (...slugs: string[]) => createRuntimeModelCatalog((async () => Response.json({ models: slugs.map(catalogEntry), providerAliases: {} })) as unknown as typeof fetch);
+
+// Eve's own preparation of a step's model selection, as its step hooks apply it
+// before the call: catalog resolution, provider safety identifier and Gateway
+// auto caching. Returns what Eve sends: the model and its provider options.
+async function prepareLikeEve(selection: Omit<ReturnType<typeof resolveSelection>, "model">, model: string | LanguageModel, models: ReturnType<typeof catalog>) {
+  const resolved = await resolveRuntimeModelSelection({ catalog: models, durability: "live", selection: { ...selection, model } as Parameters<typeof resolveRuntimeModelSelection>[0]["selection"], state: new ContextContainer() });
+  // Eve sends a string selection as its catalog reference id, and an object as itself.
+  const sent = resolved.model ?? resolved.reference.id;
+  const options = mergeProviderSafetyIdentifier(resolved.reference, resolved.reference.providerOptions, auth);
+  return {
+    reference: resolved.reference,
+    sent,
+    modelId: typeof sent === "string" ? sent : sent.modelId,
+    providerOptions: (detectPromptCachePath(sent).kind === "gateway-auto" ? mergeGatewayAutoCaching(options) : options) as ProviderOptions,
+  };
+}
+
 describe("installed Eve child-session routing", () => {
   test("routes every lane and specialist through the generated agent tool and real SDK callback context", async () => {
     const schema = await asSchema(SUBAGENT_TOOL_INPUT_SCHEMA).jsonSchema;
@@ -93,11 +114,11 @@ describe("installed Eve child-session routing", () => {
       const selected = await resolveModel(context, messages);
       expect(selected).toMatchObject({
         model: route.role === "scout" ? "openai/gpt-6-luna"
-          : route.role === "lane" && route.axis === "deduplication" ? "moonshotai/kimi-k3"
+          : route.role === "lane" && route.axis === "deduplication" ? "anthropic/claude-opus-5.5"
             : "openai/gpt-5.6-sol",
       });
       if (route.role === "lane" && route.axis === "deduplication") {
-        expect(selected).toHaveProperty("modelOptions.providerOptions.gateway.models", ["openai/gpt-5.6-sol"]);
+        expect(selected).toHaveProperty("modelOptions.providerOptions.gateway.models", ["openai/gpt-5.6-sol", "openai/gpt-6.1-sol"]);
       }
       if (route.role === "scout") {
         expect(selected).toHaveProperty("modelOptions.providerOptions.openai.reasoningEffort", "xhigh");
@@ -140,7 +161,7 @@ describe("installed Eve child-session routing", () => {
     const { context, messages } = sdkChild(route);
     const text = messages[0]?.content;
     if (typeof text !== "string") throw new Error("Expected SDK synthesized text prompt");
-    expect(resolveModel(context, [{ role: "user", content: [{ type: "text", text }] }])).toHaveProperty("model", "moonshotai/kimi-k3");
+    expect(resolveModel(context, [{ role: "user", content: [{ type: "text", text }] }])).toHaveProperty("model", "anthropic/claude-opus-5.5");
     expect(() => resolveModel(sdkChild(route).context, [{
       role: "user", content: text.replace('subagent "agent"', 'subagent "reviewer"'),
     }])).toThrow("missing its routing envelope");
@@ -148,11 +169,11 @@ describe("installed Eve child-session routing", () => {
     expect(() => resolveModel(invented.context, invented.messages)).toThrow("Unknown review axis");
   });
 
-  test("routes the selected model through the routing log with the string model's exact Gateway request", async () => {
+  test("sends the wrapped model with Eve's preparation as the exact Gateway request of the model id string, fallback chain included", async () => {
     const requests: { url: string; headers: Record<string, string>; body: unknown }[] = [];
-    const routing = { routing: { canonicalSlug: "openai/gpt-6.1-sol", finalProvider: "openai", modelAttempts: [
-      { canonicalSlug: "openai/gpt-5.6-sol", success: false, providerAttempts: [{ provider: "openai", success: false, statusCode: 503 }] },
-      { canonicalSlug: "openai/gpt-6.1-sol", success: true, providerAttempts: [{ provider: "openai", success: true, statusCode: 200 }] },
+    const routing = { routing: { canonicalSlug: "openai/gpt-5.6-sol", finalProvider: "openai", modelAttempts: [
+      { canonicalSlug: "anthropic/claude-opus-5.5", success: false, providerAttempts: [{ provider: "anthropic", success: false, statusCode: 503 }] },
+      { canonicalSlug: "openai/gpt-5.6-sol", success: true, providerAttempts: [{ provider: "openai", success: true, statusCode: 200 }] },
     ] }, generationId: "gen_agent" };
     const fetcher = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ url: String(input), headers: Object.fromEntries(new Headers(init?.headers).entries()), body: JSON.parse(String(init?.body)) });
@@ -167,20 +188,27 @@ describe("installed Eve child-session routing", () => {
     const key = process.env.AI_GATEWAY_API_KEY;
     process.env.AI_GATEWAY_API_KEY = "fixture-key";
     try {
-      const { context, messages } = sdkChild(routingEnvelope({ role: "lane", axis: "engineering-quality", attempt: 0 }));
-      const selected = resolveSelection(context, messages);
-      const providerOptions = selected.modelOptions?.providerOptions;
-      if (providerOptions === undefined) throw new Error("Expected routed provider options");
-      // Eve adds Gateway auto caching only to a model id string, so the wrapped
-      // model keeps the string's request only while routing sets it itself.
-      expect(providerOptions).toHaveProperty("gateway.caching", "auto");
-      expect(await streamText({ model: selected.model, prompt: "Reply.", providerOptions }).text).toBe("OK");
-      expect(await streamText({ model: selected.model.modelId, prompt: "Reply.", providerOptions }).text).toBe("OK");
+      // The deduplication lane routes through a three-model chain.
+      const { context, messages } = sdkChild(routingEnvelope({ role: "lane", axis: "deduplication", attempt: 0 }));
+      const { model, ...selection } = resolveSelection(context, messages);
+      const models = catalog("anthropic/claude-opus-5.5", "openai/gpt-5.6-sol", "openai/gpt-6.1-sol");
+      const wrapped = await prepareLikeEve(selection, model, models);
+      const plain = await prepareLikeEve(selection, model.modelId, models);
+      for (const prepared of [wrapped, plain]) {
+        expect(await streamText({ model: prepared.sent, prompt: "Reply.", providerOptions: prepared.providerOptions }).text).toBe("OK");
+      }
       expect(requests).toHaveLength(2);
       expect(requests[0]).toEqual(requests[1]);
+      // What Eve and routing add reaches the wire: the ordered fallback chain,
+      // Gateway auto caching (Eve adds it only to a string, so routing sets it
+      // itself) and the provider safety identifier.
+      expect(requests[0]?.body).toHaveProperty("providerOptions.gateway.models", ["openai/gpt-5.6-sol", "openai/gpt-6.1-sol"]);
+      expect(requests[0]?.body).toHaveProperty("providerOptions.gateway.caching", "auto");
+      expect(requests[0]?.body).toHaveProperty("providerOptions.anthropic.metadata.userId");
+      expect(requests[0]?.headers).toHaveProperty("ai-language-model-id", "anthropic/claude-opus-5.5");
       expect(logged).toEqual([expect.objectContaining({
-        event: "known-good-review.model.routing", generationId: "gen_agent", requestedModel: "openai/gpt-5.6-sol",
-        servedModel: "openai/gpt-6.1-sol", fallbackUsed: true,
+        event: "known-good-review.model.routing", generationId: "gen_agent", requestedModel: "anthropic/claude-opus-5.5",
+        servedModel: "openai/gpt-5.6-sol", fallbackUsed: true,
       })]);
     } finally {
       fetcher.mockRestore();
@@ -191,25 +219,14 @@ describe("installed Eve child-session routing", () => {
   });
 
   test("Eve prepares the wrapped model like the model id string it replaces", async () => {
-    // A catalog entry in the shape AI Gateway's /v1/models/catalog returned on 30 Nov 2026.
-    const entry = (slug: string) => ({ slug, providers: [{ provider: "openai", providerModelId: slug.split("/")[1],
-      contextWindowTokens: 1_050_000, maxOutputTokens: 128_000, tags: ["tool-use"] }] });
-    const catalog = (...slugs: string[]) => createRuntimeModelCatalog((async () => Response.json({ models: slugs.map(entry), providerAliases: {} })) as unknown as typeof fetch);
     const { context, messages } = sdkChild(routingEnvelope({ role: "lane", axis: "engineering-quality", attempt: 0 }));
-    const selected = resolveSelection(context, messages);
+    const { model: selectedModel, ...selection } = resolveSelection(context, messages);
     const prepare = async (model: string | LanguageModel, models = catalog("openai/gpt-5.6-sol")) => {
-      const resolved = await resolveRuntimeModelSelection({ catalog: models, durability: "live", selection: { ...selected, model } as Parameters<typeof resolveRuntimeModelSelection>[0]["selection"], state: new ContextContainer() });
-      // Eve sends a string selection as its catalog reference id, and an object as itself.
-      const sent = resolved.model ?? resolved.reference.id;
-      const options = mergeProviderSafetyIdentifier(resolved.reference, resolved.reference.providerOptions, auth);
-      return {
-        reference: resolved.reference,
-        modelId: typeof sent === "string" ? sent : sent.modelId,
-        providerOptions: detectPromptCachePath(sent).kind === "gateway-auto" ? mergeGatewayAutoCaching(options) : options,
-      };
+      const { reference, modelId, providerOptions } = await prepareLikeEve(selection, model, models);
+      return { reference, modelId, providerOptions };
     };
-    const wrapped = await prepare(selected.model);
-    const plain = await prepare(selected.model.modelId);
+    const wrapped = await prepare(selectedModel);
+    const plain = await prepare(selectedModel.modelId);
     expect(wrapped).toEqual(plain);
     expect(plain.providerOptions).toHaveProperty("openai.safetyIdentifier");
 
@@ -222,6 +239,7 @@ describe("installed Eve child-session routing", () => {
     expect((await prepare(thinking, base)).modelId).toBe("openai/gpt-5.6-sol");
     expect((await prepare(reviewGatewayModel(thinking), base)).modelId).toBe(thinking);
     const exact = catalog("openai/gpt-5.6-sol", thinking);
-    expect((await prepare(reviewGatewayModel(thinking), exact)).modelId).toBe((await prepare(thinking, exact)).modelId);
+    expect((await prepare(reviewGatewayModel(thinking), exact)).modelId).toBe(thinking);
+    expect((await prepare(thinking, exact)).modelId).toBe(thinking);
   });
 });

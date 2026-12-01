@@ -19,7 +19,7 @@ import { readCapabilityPreflight } from "../../src/review/capability-preflight";
 import { currentReviewEvidenceIdentity } from "../lib/review-evidence";
 
 export const readReviewEvidenceInputSchema = z
-  .object({
+  .strictObject({
     operation: z
       .enum(["manifest", "patch", "packet"])
       .describe("Evidence operation to perform."),

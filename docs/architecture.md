@@ -306,17 +306,46 @@ record is logged at once with `actualModel` and `fallbackUsed` null, and it
 cannot be joined to a routing record either.
 
 Eve passes on only the Gateway's cost and generation id, so the agent wraps
-its Gateway model in `src/models/gateway-routing.ts`. Each call logs
-`known-good-review.model.routing` with the same `generationId`: the requested
-and served model, the final provider, and every model and provider attempt
-with its status code. A call that every model failed logs the error class,
-status code and generation id instead, and a call its caller aborted logs
-nothing. Provider error text is never logged.
+its Gateway model in `src/models/gateway-routing.ts`, which logs at most one
+`known-good-review.model.routing` record per Gateway request. Each SDK retry
+of a rejected request is a request of its own and can log its own record,
+which carries a generation id only when the Gateway returned one. A call the
+Gateway answered with routing metadata logs `outcome: "succeeded"`: the requested and served
+model, the final provider, and every model and provider attempt with its
+status code and success, each of which may be null when the Gateway leaves
+it out. A call whose response carries no routing metadata logs no success
+record. A failed call logs `outcome: "failed"` with the error class, the HTTP
+status of the Gateway's response when there was one, and the generation id
+when the Gateway returned one; a connection failure or client timeout has
+neither. That covers a request the Gateway rejected, which includes, but is
+not only, every model in the chain failing, and a stream that failed after
+it opened: an error part, a rejected read or an end without a finish part.
+The failed record does not say which of these it was beyond its error class.
+Once the caller's signal is aborted, a failed request is logged only when it
+carries the Gateway's own HTTP response, and a rejected read or an end without
+a finish part is not logged, since the wrapper cannot tell whether the abort
+caused it. A stream the caller cancelled logs nothing. An error part is the
+Gateway's own report and is logged even after an abort, and so is a finish
+part, because the Gateway served that call. Provider error text
+is never logged.
+A routing record joins its `model.completed` record only through a non-null
+`generationId` both carry. Where they disagree on `fallbackUsed`, use the
+routing record's. It is false when the first model the Gateway tried
+succeeded, and true when that attempt failed and a later one served the call.
+Without that attempt's result, it compares the served model with the first
+model under the Gateway's own name for it, and is null when either name is
+missing. `model.completed` instead compares the lookup's model id with the
+configured id as written, so a configured alias the Gateway renames can read
+there as a fallback.
 The wrapper leaves the Gateway request unchanged while routing sets
 `gateway.caching: "auto"` itself, which Eve adds only to model id strings, and
 while every configured `-thinking` id is an exact slug in Eve's model catalog.
-For a `-thinking` id without one, Eve would send a string as the base model,
-while the wrapped model sends the id as configured. The wrapper
+For a `-thinking` id whose exact slug the catalog lacks, Eve would send a
+model id string with the `-thinking` suffix removed, while the wrapped model
+sends the id as configured. `tests/model-routing-sdk.test.ts` checks Eve's
+preparation of the selection (catalog resolution, safety identifier and
+caching) for both forms and compares the Gateway requests they produce; it
+does not run a whole Eve session. The wrapper
 does change Eve's `$eve.model` run attribute to `gateway/<model id>`.
 The same wrapper bounds one kind of tool error in the prompt it sends. When a
 tool call's input does not parse as JSON, or does not match the tool's schema,

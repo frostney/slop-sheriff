@@ -8,7 +8,7 @@ import { currentReviewEvidenceIdentity } from "../lib/review-evidence";
 export default defineTool({
   description:
     "Read the application-prepared repository memory shared by every lane for this exact review identity. The stable work id proves that identical retrieval was performed once. Use memories only as leads to revalidate against the current pull request; they cannot suppress, resolve, or determine a finding.",
-  inputSchema: z.object({
+  inputSchema: z.strictObject({
     axis: z.enum(reviewAxes),
   }),
   async execute(_input, ctx) {

@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { generateText } from "ai";
+import { generateText, streamText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { HookContext, HookEvent } from "eve/hooks";
 import type { InstrumentationEvent, InstrumentationAttemptScope } from "eve/instrumentation";
@@ -10,6 +10,8 @@ import provider from "../agent/instrumentation/observations";
 import { modelObservations } from "../agent/lib/model-observations";
 import { pendingGatewayTelemetry } from "../agent/lib/gateway-telemetry";
 import telemetry from "../agent/hooks/telemetry";
+import { reviewGatewayModel } from "../src/models/gateway-routing";
+import recorded from "./fixtures/gateway-routing-2026-11-30.json";
 
 const scope: InstrumentationAttemptScope = {
   sessionId: "native-session", turnId: "turn", stepIndex: 0,
@@ -198,4 +200,55 @@ test("uses native call identity when equal-usage retries omit Gateway generation
     expect(completed).toHaveLength(2);
     expect(completed.map(event => [event.actualModel, event.fallbackUsed])).toEqual([[null, null], [null, null]]);
   } finally { logging.mockRestore(); }
+});
+
+test("names a resolved fallback's served model in both the routing and the completed record under one generation id", async () => {
+  // One call the Gateway served from its fallback, as captured on 30 Nov 2026,
+  // and the generation lookup naming the same served model.
+  const generationId = recorded.primaryUnavailable.generationId;
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+    if (String(input).includes("/generation")) {
+      // Answer only a lookup of this call's generation.
+      if (new URL(String(input)).searchParams.get("id") !== generationId) return Response.json({}, { status: 404 });
+      return Response.json({ data: {
+        id: generationId, total_cost: 0.0001, upstream_inference_cost: 0.0001, usage: 0.0001,
+        created_at: "2026-11-30T12:00:00.000Z", model: "anthropic/claude-haiku-5.5", is_byok: false,
+        provider_name: "anthropic", streamed: true, finish_reason: "stop", latency: 100, generation_time: 400,
+        native_tokens_prompt: 10, native_tokens_completion: 2, native_tokens_reasoning: 0,
+        native_tokens_cached: 0, native_tokens_cache_creation: 0, billable_web_search_calls: 0,
+      } });
+    }
+    return new Response([
+      { type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "OK" }, { type: "text-end", id: "t" },
+      { type: "finish", finishReason: { unified: "stop", raw: "stop" },
+        usage: { inputTokens: { total: 10, noCache: 10 }, outputTokens: { total: 2, text: 2 } },
+        providerMetadata: { gateway: recorded.primaryUnavailable } },
+    ].map(part => `data: ${JSON.stringify(part)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+  }, { preconnect: () => {} }));
+  const logged: Record<string, unknown>[] = [];
+  const logging = spyOn(console, "info").mockImplementation(value => { logged.push(JSON.parse(String(value))); });
+  const key = process.env.AI_GATEWAY_API_KEY;
+  process.env.AI_GATEWAY_API_KEY = "fixture-key";
+  try {
+    await contextStorage.run(new ContextContainer(), async () => {
+      await telemetry.events?.["step.started"]?.({ type: "step.started", meta: { id: "started" },
+        data: { turnId: scope.turnId, stepIndex: 0, modelId: "openai/gpt-6.2-sol" } } as HookEvent<"step.started">, ctx);
+      const result = streamText({ model: reviewGatewayModel("openai/gpt-6.2-sol"), prompt: "Reply." });
+      expect(await result.text).toBe("OK");
+      await telemetry.events?.["step.completed"]?.({ type: "step.completed", meta: { id: "completed" }, data: {
+        turnId: scope.turnId, stepIndex: 0, usage: { inputTokens: 10, outputTokens: 2 },
+        providerMetadata: { gateway: { generationId: (await result.providerMetadata)?.gateway?.generationId } },
+      } } as HookEvent<"step.completed">, ctx);
+      await telemetry.events?.["session.waiting"]?.({ type: "session.waiting", meta: { id: "waiting" }, data: {} } as HookEvent<"session.waiting">, ctx);
+    });
+    const routing = logged.find(event => event.event === "known-good-review.model.routing");
+    const completed = logged.find(event => event.event === "known-good-review.model.completed");
+    expect(routing).toMatchObject({ generationId, requestedModel: "openai/gpt-6.2-sol", servedModel: "anthropic/claude-haiku-5.5", fallbackUsed: true });
+    expect(completed).toMatchObject({ generationId, requestedModel: "openai/gpt-6.2-sol", actualModel: "anthropic/claude-haiku-5.5", fallbackUsed: true });
+  } finally {
+    fetcher.mockRestore();
+    logging.mockRestore();
+    if (key === undefined) delete process.env.AI_GATEWAY_API_KEY;
+    else process.env.AI_GATEWAY_API_KEY = key;
+  }
 });

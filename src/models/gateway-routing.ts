@@ -1,5 +1,5 @@
 import { GatewayError } from "@ai-sdk/gateway";
-import { gateway, wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from "ai";
+import { APICallError, gateway, wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from "ai";
 import { toolErrorBoundMiddleware } from "./tool-error-bound";
 
 // AI Gateway reports in `providerMetadata.gateway.routing` which models and
@@ -89,9 +89,6 @@ export function gatewayRoutingRecord(
   // names the served model too (observed 30 Nov 2026 on a fallback call).
   const servedModel = attempts.find(attempt => attempt.success === true)?.model
     ?? text(routing.canonicalSlug);
-  // Compare against the Gateway's own name for the first model it tried, so
-  // a requested alias that the catalog normalizes is not read as a fallback.
-  const firstModel = attempts[0]?.model ?? requestedModel;
   return {
     event: "known-good-review.model.routing",
     generationId: text(metadata.generationId),
@@ -99,20 +96,43 @@ export function gatewayRoutingRecord(
     outcome: "succeeded",
     servedModel,
     servedProvider: text(routing.finalProvider),
-    fallbackUsed: servedModel === null ? null : servedModel !== firstModel,
+    fallbackUsed: fallbackUsed(attempts[0], servedModel),
     attempts,
   };
+}
+
+// Whether the Gateway served the call from a model after the first it tried.
+// The first attempt's own success settles it. Without that, compare the served
+// model with the Gateway's own name for the first model, so a requested alias
+// that the Gateway normalizes is not read as a fallback; when either name is
+// missing, whether it fell back is unknown.
+function fallbackUsed(first: GatewayRoutingAttempt | undefined, servedModel: string | null): boolean | null {
+  if (first?.success === true) return false;
+  // This record comes from a successful response, so a failed first model
+  // means a later one served the call.
+  if (first?.success === false) return true;
+  if (first?.model == null || servedModel === null) return null;
+  return servedModel !== first.model;
+}
+
+// The HTTP status the Gateway answered with, or null when there was no
+// response. @ai-sdk/gateway gives every GatewayError a status, filling in 500
+// for a failed request without one and 408 for a client timeout; a real
+// response's status is on the APICallError it wraps.
+function responseStatus(error: unknown): number | null {
+  const call = GatewayError.isInstance(error) ? error.cause : error;
+  return APICallError.isInstance(call) && typeof call.statusCode === "number" ? call.statusCode : null;
 }
 
 export function gatewayFailureRecord(requestedModel: string, error: unknown): GatewayRoutingRecord {
   const gatewayError = GatewayError.isInstance(error) ? error : null;
   return {
     event: "known-good-review.model.routing",
-    generationId: gatewayError?.generationId ?? null,
+    generationId: text(gatewayError?.generationId),
     requestedModel,
     outcome: "failed",
     error: error instanceof Error ? error.name : "unknown",
-    statusCode: gatewayError?.statusCode ?? null,
+    statusCode: responseStatus(error),
   };
 }
 
@@ -125,11 +145,12 @@ function logFailure(requestedModel: string, error: unknown): void {
   console.info(JSON.stringify(gatewayFailureRecord(requestedModel, error)));
 }
 
-// An aborted call was cancelled by its caller, not failed by the Gateway, and
-// @ai-sdk/gateway reports the abort as a GatewayResponseError with status 500.
-// Log nothing for it rather than a status the Gateway never returned.
+// @ai-sdk/gateway reports a caller's abort as a GatewayResponseError with
+// status 500, which says nothing about the Gateway. So once the caller's
+// signal is aborted, a failure is logged only when it carries the Gateway's
+// own HTTP response.
 function rethrowLogged(requestedModel: string, error: unknown, abortSignal: AbortSignal | undefined): never {
-  if (abortSignal?.aborted !== true) logFailure(requestedModel, error);
+  if (abortSignal?.aborted !== true || responseStatus(error) !== null) logFailure(requestedModel, error);
   throw error;
 }
 
@@ -147,27 +168,57 @@ export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
   async wrapStream({ doStream, model, params }) {
     const { stream, ...rest } = await Promise.resolve(doStream())
       .catch((error: unknown) => rethrowLogged(model.modelId, error, params.abortSignal));
-    // A stream can also fail after it opened: as an error part, or by ending
-    // without a finish part. A stream that errors or is aborted outright
-    // surfaces to Eve as a failed model call instead.
+    // A stream can also fail after it opened: as an error part, by ending
+    // without a finish part, or by rejecting a read. Each request logs at most
+    // one record; an SDK retry is a new request. A stream the caller cancelled
+    // logs nothing. A finish part is logged even after an abort, because the
+    // Gateway did serve that call.
+    const reader = stream.getReader();
     let settled = false;
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      logFailure(model.modelId, error);
+    };
+    // @ai-sdk/gateway passes the Gateway's own error parts through, while an
+    // abort reaches this reader as a rejected read. So a rejected read or an
+    // early end is not logged once the caller's signal is aborted; the
+    // wrapper cannot tell whether the abort caused it.
+    const failUnlessAborted = (error: unknown) => {
+      if (params.abortSignal?.aborted !== true) fail(error);
+    };
     return {
       ...rest,
-      stream: stream.pipeThrough(new TransformStream({
-        transform(part, controller) {
-          if (!settled && part.type === "finish") {
+      // Pull one part per read, so the consumer's backpressure reaches the
+      // Gateway stream as it did without the wrapper.
+      stream: new ReadableStream({
+        async pull(controller) {
+          let next: Awaited<ReturnType<typeof reader.read>>;
+          try {
+            next = await reader.read();
+          } catch (error) {
+            failUnlessAborted(error);
+            throw error;
+          }
+          if (next.done) {
+            failUnlessAborted(new StreamEndedWithoutFinishError());
+            controller.close();
+            return;
+          }
+          const part = next.value;
+          if (part.type === "finish" && !settled) {
             settled = true;
             logRouting(model.modelId, part.providerMetadata);
-          } else if (!settled && part.type === "error") {
-            settled = true;
-            logFailure(model.modelId, part.error);
+          } else if (part.type === "error") {
+            fail(part.error);
           }
           controller.enqueue(part);
         },
-        flush() {
-          if (!settled) logFailure(model.modelId, new StreamEndedWithoutFinishError());
+        cancel(reason) {
+          settled = true;
+          return reader.cancel(reason);
         },
-      })),
+      }, { highWaterMark: 0 }),
     };
   },
 };
