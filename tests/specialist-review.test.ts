@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { asSchema } from "ai";
-import { reviewInstructions } from "../src/review/policy";
+import { reviewChildInstructions, reviewCoordinatorInstructions, reviewTaskInstructions } from "../src/review/policy";
 import { reviewLaneCheckpointInputSchema } from "../agent/tools/review_lane_checkpoint";
 import { activeReviewAxes } from "../src/review/axes";
 import { readNextReviewEvidencePacket, reviewEvidenceManifestSchema, reviewEvidencePatchFile, reviewEvidencePacketCharacters, writeIncludedReviewEvidence, type ReviewEvidenceManifest } from "../src/review/evidence-bundle";
@@ -140,17 +140,21 @@ describe("specialist evidence obligations", () => {
 });
 
 test("role-specific policies retain review authority without handing lanes coordinator procedure", () => {
-  const coordinator = reviewInstructions({ role: "coordinator", attempt: 0 });
-  const spec = reviewInstructions({ role: "lane", axis: "test-against-spec", attempt: 0 });
-  const writing = reviewInstructions({ role: "lane", axis: "writing-quality", attempt: 0 });
-  const health = reviewInstructions({ role: "lane", axis: "test-health", attempt: 0 });
-  for (const policy of [coordinator, spec, writing, reviewInstructions({ role: "scout", attempt: 0 })]) {
+  const coordinator = reviewCoordinatorInstructions();
+  // A child's system prompt is the shared child policy; its task policy arrives in the dispatch message.
+  const child = reviewChildInstructions();
+  const spec = reviewTaskInstructions({ role: "lane", axis: "test-against-spec", attempt: 0 });
+  const writing = reviewTaskInstructions({ role: "lane", axis: "writing-quality", attempt: 0 });
+  const health = reviewTaskInstructions({ role: "lane", axis: "test-health", attempt: 0 });
+  for (const policy of [coordinator, child]) {
     expect(policy).toContain("Slop Sheriff");
     expect(policy).toContain("Never push, merge");
+  }
+  for (const policy of [coordinator, child, spec, writing, health, reviewTaskInstructions({ role: "scout", attempt: 0 })]) {
     expect(policy).not.toContain("Load the installed");
   }
   expect(coordinator).toContain("Call workflow once");
-  expect(spec).not.toContain("Call workflow once");
+  for (const policy of [child, spec, writing, health]) expect(policy).not.toContain("Call workflow once");
   expect(spec).toContain("Source, unit tests, mocks, snapshots and patches cannot establish behavioral success");
   expect(spec).toContain("absent/conflicting specification is unverified");
   expect(writing).toContain("Do not claim AI authorship");

@@ -23,8 +23,8 @@ export function exhaustedBudget(usage: Usage): {
     : null;
 }
 
-// Eve's root usage includes completed child usage. Compaction is not charged
-// here, so these limits are not a provider spend cap.
+// Eve's root usage includes completed child usage and compaction summaries.
+// The limits count tokens, not provider cost, so they are not a spend cap.
 export const reviewExecutionRootBudget = {
   sessionUsage: ({ window }: { readonly total: TokenUsage; readonly window: TokenUsage }) =>
     exhaustedBudget(window) !== null,

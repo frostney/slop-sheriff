@@ -63,11 +63,12 @@ implementation or changes tests to make observed behavior pass. Engineering
 quality retains its existing test-value coverage; spec testing judges product
 behavior, while test health judges the independence and reliability of tests.
 
-Eve resolves the model before the instructions for every model call. The
-dynamic model binds a child's route from the routing envelope in its delegated
-message, so a lane's instructions carry its bound role from its first model
-call, and the routed dispatch message carries the exact application-authored
-task policy. Coordinator procedure never enters a child's system context. The deterministic runtime smoke imports the
+Eve resolves the model before the instructions for every model call. Every
+child gets the one shared child policy as its system prompt, and the routed
+dispatch message carries its exact application-authored task policy. The
+dynamic model binds a child's route from the routing envelope in that message,
+for model routing, review windows and tools only. Coordinator procedure never
+enters a child's system context. The deterministic runtime smoke imports the
 production resolver and verifies this lifecycle against the native mock model.
 
 Specialist packets preserve every manifest index and its coverage obligation.

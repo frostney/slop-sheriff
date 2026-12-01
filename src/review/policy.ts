@@ -48,9 +48,7 @@ export function reviewTaskInstructions(route: Exclude<ReviewRoute, { role: "coor
   return `${lane}\n\n${axisPolicies[route.axis]}${isSpecialistAxis(route.axis) ? `\n\n${specialist}` : ""}`;
 }
 
-export function reviewInstructions(route: ReviewRoute): string {
-  if (route.role === "coordinator") return `${authority}\n\n${coordinator}`;
-  if (route.role === "scout") return `${authority}\n\n${scout}`;
-  if (route.role === "revalidation") return `${authority}\n\n${evidence}\n\n${revalidation}`;
-  return `${authority}\n\n${evidence}\n\n${reviewTaskInstructions(route)}`;
+/** The coordinator's system prompt. A child's is `reviewChildInstructions()`. */
+export function reviewCoordinatorInstructions(): string {
+  return `${authority}\n\n${coordinator}`;
 }
