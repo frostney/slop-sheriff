@@ -2,12 +2,37 @@ import type { Octokit } from "@octokit/rest";
 import { boundedText } from "./deterministic-presentation";
 import { concludeRunningChecks, settleFailedInitialReview, type UnconcludedCheck } from "./publication";
 
-/** The `session.failed` event data Eve passes to a channel. */
+/** What failed in a session, from Eve's `session.ended` event (see failedSessionEvent). */
 export interface FailedSessionEvent {
   readonly code: string;
   readonly details?: unknown;
   readonly message: string;
   readonly sessionId: string;
+}
+
+/**
+ * The failure a `session.ended` event records, in the shape the handler and
+ * its recorded production replay use, or `null` when the session ended
+ * without failing.
+ */
+export function failedSessionEvent(
+  data: {
+    readonly outcome: string;
+    readonly error?: { readonly code: string; readonly message: string; readonly id?: string; readonly name?: string };
+  },
+  sessionId: string,
+): FailedSessionEvent | null {
+  if (data.outcome !== "failed") return null;
+  const error = data.error ?? { code: "SESSION_FAILED", message: "" };
+  return {
+    code: error.code,
+    details: {
+      ...error.id === undefined ? {} : { errorId: error.id },
+      ...error.name === undefined ? {} : { name: error.name },
+    },
+    message: error.message,
+    sessionId,
+  };
 }
 
 /** The persisted GitHub channel state of the failed session. */

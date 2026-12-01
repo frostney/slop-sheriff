@@ -1,5 +1,6 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
+import { environment } from "../sandbox";
 
 export default defineTool({
   description:
@@ -17,7 +18,7 @@ export default defineTool({
         "Sandbox cleanup is allowed only for a trusted cleanup event",
       );
     }
-    const sandbox = await ctx.getSandbox();
+    const sandbox = await ctx.getSandbox(environment);
     try {
       const result = await sandbox.run({
         command: "find /workspace -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && rm -rf -- /tmp/known-good-review",
@@ -28,6 +29,6 @@ export default defineTool({
     } finally {
       await sandbox.stop();
     }
-    return { cleaned: true, sandboxId: sandbox.id };
+    return { cleaned: true, sandboxId: sandbox.name };
   },
 });

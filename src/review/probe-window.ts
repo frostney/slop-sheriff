@@ -1,6 +1,9 @@
 export const reviewLaneProbeSteps = 12;
 export const coordinatorReviewSteps = 16;
 
+/** Eve's channel kind for the review coordinator, from `agent/channels/github.ts`. */
+export const coordinatorChannelKind = "channel:github";
+
 export function reviewLaneProbeWindowClosed(input: {
   readonly channelKind: string | undefined;
   readonly stepIndex: number;
@@ -18,19 +21,78 @@ export function coordinatorReviewWindowClosed(input: {
   readonly stepIndex: number;
 }): boolean {
   return (
-    input.channelKind === "github" &&
+    input.channelKind === coordinatorChannelKind &&
     (input.reviewKind === "full" || input.reviewKind === "delta") &&
     Number.isInteger(input.stepIndex) &&
     input.stepIndex >= coordinatorReviewSteps
   );
 }
 
-export function assertReviewWorkflowWindow(input: {
+/** Which review window has closed for the coming model call, if any. */
+export type ClosedReviewWindow = "lane" | "coordinator";
+
+export function closedReviewWindow(input: {
   readonly channelKind: string | undefined;
   readonly reviewKind: string | undefined;
+  /** The routed role of a child session, when it has one. */
+  readonly childRole: string | undefined;
+  /** Model calls the turn has already made: the coming call's index. */
   readonly stepIndex: number;
-}): void {
-  if (coordinatorReviewWindowClosed(input)) {
-    throw new Error("The coordinator review window is complete; further workflow dispatch, delegation and waiting are forbidden");
-  }
+}): ClosedReviewWindow | null {
+  if (coordinatorReviewWindowClosed(input)) return "coordinator";
+  if (input.childRole === "lane" && reviewLaneProbeWindowClosed(input)) return "lane";
+  return null;
+}
+
+/**
+ * Tools that inspect or change the review workspace, or reach new material.
+ * Once a window closes, calls to them are denied; the tool list itself never
+ * changes, so the cached prompt prefix and the model's reasoning survive.
+ */
+const inspectionTools: ReadonlySet<string> = new Set([
+  "bash",
+  "cleanup_review",
+  "edit_file",
+  "eve__search",
+  "eve__skill",
+  "eve__tool",
+  "glob",
+  "grep",
+  "read_file",
+  "read_review_evidence",
+  "retrieve_review_memory",
+  "verify_review_head",
+  "web_fetch",
+  "web_search",
+  "write_file",
+]);
+
+const closedWindows = {
+  lane: {
+    // A lane checkpoints and returns; publishing is the coordinator's.
+    denied: new Set([...inspectionTools, "publish_review"]),
+    reason:
+      "The deep-review probe window is complete. Do not inspect more material in this fresh context. A fresh continuation receives the next evidence packet when work remains.",
+    requiredAction:
+      "Call review_lane_checkpoint with operation write, then return the required structured complete or incomplete result.",
+  },
+  coordinator: {
+    // The coordinator still publishes, but delegates and waits no more.
+    denied: new Set([...inspectionTools, "agent", "sleep", "workflow"]),
+    reason:
+      "The coordinator review window is complete. Do not inspect more repository material or delegate more work. If required evidence is incomplete, finish without publishing so the application fails closed.",
+    requiredAction:
+      "Read complete lane checkpoints, record revalidation when applicable, call assemble_review_report, then call publish_review with an empty object.",
+  },
+} as const;
+
+/** The denial for a call made after a window closed, or `null` to allow it. */
+export function reviewWindowDenial(
+  window: ClosedReviewWindow | null,
+  toolName: string,
+): { readonly type: "denied"; readonly reason: string } | null {
+  if (window === null) return null;
+  const closed = closedWindows[window];
+  if (!closed.denied.has(toolName)) return null;
+  return { type: "denied", reason: `${closed.reason} ${closed.requiredAction}` };
 }

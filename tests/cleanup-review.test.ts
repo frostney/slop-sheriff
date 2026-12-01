@@ -10,7 +10,7 @@ test("cleanup removes evidence, always stops compute, and propagates deletion fa
     const ctx = {
       session: { auth: { current: { attributes: { known_good_review_plan: "cleanup" } } } },
       getSandbox: async () => ({
-        id: "sandbox",
+        name: "sandbox",
         run: async (input: { command: string }) => {
           command = input.command;
           if (outcome instanceof Error) throw outcome;

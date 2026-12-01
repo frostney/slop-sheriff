@@ -1,10 +1,8 @@
 import { defineState } from "eve/context";
-import { modelObservations } from "../lib/model-observations";
+import { call, interaction, runs, usage } from "eve/events";
 import { recordTurnUsage, summarizeTurnUsage, type TurnUsageState } from "../../src/telemetry/turn-usage";
 import { getReviewEvidenceSandbox } from "../lib/evidence-sandbox";
 import { defineHook, type HookContext } from "eve/hooks";
-import { toolResultFrom } from "eve/tools";
-import publishReviewTool from "../tools/publish_review";
 import { githubAdapter } from "../../src/github/chat-adapter";
 import {
   publishBudgetExhaustedCheck,
@@ -26,6 +24,10 @@ import {
   type ReconciledGatewayTelemetry,
 } from "../../src/telemetry/gateway-reconciliation";
 import { ownsReviewLifecycle } from "../../src/review/execution-session";
+import {
+  reviewSessionNewInputTokens,
+  reviewSessionOutputTokens,
+} from "../../src/review/execution-budget";
 import { readLaneCheckpoint } from "../../src/review/lane-checkpoint";
 import {
   advanceReviewRecovery,
@@ -50,32 +52,27 @@ import {
   pendingGatewayTelemetry,
 } from "../lib/gateway-telemetry";
 import { beginReportAssembly } from "../../src/review/report-assembly";
-import { z } from "zod";
 
-const stepRoutes = defineState<Readonly<Record<
+// What each model run was asked for, recorded when it starts: the run's
+// requested model and the review route it served.
+const runRoutes = defineState<Readonly<Record<
   string,
   { readonly requestedModel: string; readonly route: ReviewRoute }
->>>("known-good-review.step-routes.v1", () => ({}));
+>>>("known-good-review.run-routes.v1", () => ({}));
+// Gateway generation ids, recorded when each run settles.
+const runGenerations = defineState<Readonly<Record<string, string>>>(
+  "known-good-review.run-generations.v1", () => ({}),
+);
 const publishedTurnId = defineState<string | null>(
   "known-good-review.published-turn.v1", () => null,
 );
 const turnUsage = defineState<TurnUsageState | null>(
   "known-good-review.turn-usage.v1", () => null,
 );
-
-const sessionLimitDetailsSchema = z.object({
-  kind: z.enum(["input", "output"]),
-  limit: z.number().int().positive(),
-  usedTokens: z.number().int().nonnegative(),
-});
-
-function stepKey(session: string, turnId: string, stepIndex: number): string {
-  return `${session}:${turnId}:${stepIndex}`;
-}
-
-function turnKey(session: string, turnId: string): string {
-  return `${session}:${turnId}`;
-}
+// Set when this hook cancelled the turn because the session ran out of budget.
+const budgetExhausted = defineState<{ readonly axis: "input" | "output"; readonly usedTokens: number } | null>(
+  "known-good-review.budget-exhausted.v1", () => null,
+);
 
 function isLifecycleOwner(ctx: {
   readonly channel: { readonly kind?: string };
@@ -199,19 +196,36 @@ function recordModelObservation(observation: PendingGatewayTelemetry): void {
   else logCompletedModel(observation, null);
 }
 
-function recordNativeObservations(ctx: HookContext, turnId: string): void {
-  for (const observation of modelObservations.get()) {
-    if (!observation.completed || observation.sessionId !== ctx.session.id || observation.turnId !== turnId) continue;
-    const step = stepRoutes.get()[stepKey(ctx.session.id, turnId, observation.stepIndex)];
+/**
+ * Records every completed model run of the turn once, from the session's own
+ * view: its usage, Gateway generation and the route it served.
+ */
+function recordTurnRuns(ctx: HookContext, turnId: string): void {
+  const routes = runRoutes.get();
+  const generations = runGenerations.get();
+  runs(ctx.view, { turnId }).forEach((run, stepIndex) => {
+    if (run.status !== "settled" || run.outcome !== "completed") return;
+    const step = routes[run.runId];
     const route = step?.route ?? executionRoute(ctx.channel.kind);
     recordModelObservation({
-      ...observation,
-      requestedModel: step?.requestedModel ?? "unknown",
+      eventId: run.runId,
+      sessionId: ctx.session.id,
+      turnId,
+      stepIndex,
+      generationId: generations[run.runId] ?? "",
       reviewKind: reviewKind(ctx.session.auth.current?.attributes ?? {}),
-      phase: reviewPhase(route), reviewAxis: reviewAxis(route), attempt: route.attempt,
+      phase: reviewPhase(route),
+      reviewAxis: reviewAxis(route),
+      attempt: route.attempt,
       memoryPolicyHash: memoryPolicyHash(),
+      requestedModel: step?.requestedModel ?? run.modelId ?? "unknown",
+      inputTokens: run.usage?.inputTokens ?? null,
+      outputTokens: run.usage?.outputTokens ?? null,
+      cacheReadTokens: run.usage?.cacheReadTokens ?? null,
+      cacheWriteTokens: run.usage?.cacheWriteTokens ?? null,
+      costUsd: run.usage?.costUsd ?? null,
     });
-  }
+  });
 }
 
 function symbolicErrorClass(value: string): string {
@@ -355,14 +369,13 @@ function logTurnUsage(sessionId: string, turnId: string): void {
 }
 
 function finishTurnTracking(ctx: HookContext, turnId: string, preservePublication = false): boolean {
-  const sessionId = ctx.session.id;
-  recordNativeObservations(ctx, turnId);
-  logTurnUsage(sessionId, turnId);
-  modelObservations.update(current => current.filter(observation => observation.turnId !== turnId));
-  const key = turnKey(sessionId, turnId);
-  stepRoutes.update((current) => Object.fromEntries(
-    Object.entries(current).filter(([step]) => !step.startsWith(`${key}:`)),
-  ));
+  recordTurnRuns(ctx, turnId);
+  logTurnUsage(ctx.session.id, turnId);
+  const turnRuns = new Set(runs(ctx.view, { turnId }).map((run) => run.runId));
+  const forget = <T>(current: Readonly<Record<string, T>>) =>
+    Object.fromEntries(Object.entries(current).filter(([runId]) => !turnRuns.has(runId)));
+  runRoutes.update(forget);
+  runGenerations.update(forget);
   const published = publishedTurnId.get() === turnId;
   if (published && !preservePublication) publishedTurnId.update(() => null);
   return published;
@@ -400,9 +413,79 @@ function parsedPlan(
   }
 }
 
+async function failTurn(
+  ctx: HookContext,
+  turnId: string,
+  code: string,
+): Promise<void> {
+  const plan = parsedPlan(ctx.session.auth.current?.attributes ?? {});
+  if (plan?.kind !== "full" && plan?.kind !== "delta") return;
+  const route = executionRoute(ctx.channel.kind);
+  try {
+    const trusted = trustedGitHubContext(ctx.session.auth.current);
+    const adapter = githubAdapter(trusted.installationId);
+    const budget = budgetExhausted.get();
+    const failure = await observedFailureEnvelope(ctx, turnId, code, budget ? false : undefined);
+    const recoveryAvailable = await persistFailureEnvelope(trusted, failure, adapter.octokit);
+    if (budget) {
+      await publishBudgetExhaustedCheck({
+        context: trusted,
+        budgetAxis: budget.axis,
+        reviewAxis: reviewAxis(route),
+        usedTokens: budget.usedTokens,
+        limit: budget.axis === "output" ? reviewSessionOutputTokens : reviewSessionNewInputTokens,
+        octokit: adapter.octokit,
+      });
+    } else {
+      await publishFailClosedCheck({
+        context: trusted,
+        message:
+          failure && recoveryAvailable
+            ? failureSummary(failure)
+            : `Review execution failed closed (${symbolicErrorClass(code)}). Recovery state is unavailable; continuation is disabled.`,
+        octokit: adapter.octokit,
+      });
+    }
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "known-good-review.state.fail_closed_failed",
+        error: error instanceof Error ? error.name : "unknown",
+      }),
+    );
+  }
+}
+
+async function failClosedUnpublished(ctx: HookContext, turnId: string): Promise<void> {
+  const plan = parsedPlan(ctx.session.auth.current?.attributes ?? {});
+  if (plan?.kind !== "full" && plan?.kind !== "delta") return;
+  try {
+    const trusted = trustedGitHubContext(ctx.session.auth.current);
+    const adapter = githubAdapter(trusted.installationId);
+    const failure = await observedFailureEnvelope(ctx, turnId, "WORKFLOW_INCOMPLETE");
+    const recoveryAvailable = await persistFailureEnvelope(trusted, failure, adapter.octokit);
+    await publishFailClosedCheck({
+      context: trusted,
+      message:
+        failure && recoveryAvailable
+          ? failureSummary(failure)
+          : "Review execution completed without publishing a validated v2 findings artifact. Recovery state is unavailable; continuation is disabled.",
+      octokit: adapter.octokit,
+    });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "known-good-review.state.fail_closed_failed",
+        error: error instanceof Error ? error.name : "unknown",
+      }),
+    );
+  }
+}
+
 export default defineHook({
   events: {
     "turn.started"(_event, ctx) {
+      budgetExhausted.update(() => null);
       if (!isLifecycleOwner(ctx)) return;
       const attributes = ctx.session.auth.current?.attributes ?? {};
       const plan = parsedPlan(attributes);
@@ -421,9 +504,21 @@ export default defineHook({
         ),
       );
     },
-    "action.result"(event) {
-      if (toolResultFrom(event.data.result, publishReviewTool)) {
-        publishedTurnId.update(() => event.data.turnId);
+    "call.settled"(event, ctx) {
+      const observed = call(ctx.view, event.data.callId);
+      const started = observed?.startedAt ? Date.parse(observed.startedAt) : NaN;
+      const ended = observed?.endedAt ? Date.parse(observed.endedAt) : NaN;
+      console.info(JSON.stringify({
+        event: "known-good-review.action.completed",
+        sessionId: ctx.session.id,
+        turnId: observed?.turnId ?? null,
+        name: observed?.name ?? null,
+        kind: observed?.kind ?? null,
+        durationMs: Number.isFinite(started) && Number.isFinite(ended) ? ended - started : null,
+        outcome: event.data.outcome,
+      }));
+      if (event.data.outcome === "completed" && observed?.kind === "tool" && observed.name === "publish_review") {
+        if (observed?.turnId) publishedTurnId.update(() => observed.turnId ?? null);
         const recovery = reviewRecoveryState.get();
         if (recovery?.stage === "report-reconciled") {
           reviewRecoveryState.update(() =>
@@ -432,248 +527,77 @@ export default defineHook({
         }
       }
     },
-    "step.started"(event, ctx) {
-      const key = stepKey(ctx.session.id, event.data.turnId, event.data.stepIndex);
-      stepRoutes.update((current) => ({
+    "model.started"(event, ctx) {
+      // A retried attempt keeps its run; the first attempt's route stands.
+      if (runRoutes.get()[event.data.runId]) return;
+      runRoutes.update((current) => ({
         ...current,
-        [key]: {
+        [event.data.runId]: {
           requestedModel: event.data.modelId,
           route: executionRoute(ctx.channel.kind),
         },
       }));
     },
-    "step.completed"(event, ctx) {
-      const priorUsage = turnUsage.get();
-      if (priorUsage?.turnId === event.data.turnId && priorUsage.completed) return;
-      const key = stepKey(
-        ctx.session.id,
-        event.data.turnId,
-        event.data.stepIndex,
-      );
-      const step = stepRoutes.get()[key];
-      const requestedModel = step?.requestedModel ?? "unknown";
-      const route =
-        step?.route ?? executionRoute(ctx.channel.kind);
-      const generationId = event.data.providerMetadata?.gateway.generationId;
-      const attributes = ctx.session.auth.current?.attributes ?? {};
-      const inputTokens = event.data.usage?.inputTokens ?? null;
-      const outputTokens = event.data.usage?.outputTokens ?? null;
-      const observation: PendingGatewayTelemetry = {
-        eventId: event.meta.id,
-        sessionId: ctx.session.id,
-        turnId: event.data.turnId,
-        stepIndex: event.data.stepIndex,
-        generationId: generationId ?? "",
-        reviewKind: reviewKind(attributes),
-        phase: reviewPhase(route),
-        reviewAxis: reviewAxis(route),
-        attempt: route.attempt,
-        memoryPolicyHash: memoryPolicyHash(),
-        requestedModel,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens: event.data.usage?.cacheReadTokens ?? null,
-        cacheWriteTokens: event.data.usage?.cacheWriteTokens ?? null,
-        costUsd: event.data.usage?.costUsd ?? null,
-      };
-      const native = modelObservations.get().filter(candidate =>
-        candidate.sessionId === ctx.session.id && candidate.turnId === event.data.turnId &&
-        candidate.stepIndex === event.data.stepIndex);
-      const finalCall = native[native.length - 1];
-      const finalCallMatches = finalCall?.completed === true && (
-        !finalCall.generationId || !observation.generationId ||
-        finalCall.generationId === observation.generationId
-      );
-      if (native.length > 0) {
-        for (const candidate of native) {
-          if (!candidate.completed) continue;
-          const isFinalCall = finalCallMatches && candidate.eventId === finalCall.eventId;
-          const enriched = {
-            ...candidate,
-            generationId: candidate.generationId || (isFinalCall ? observation.generationId : ""),
-            costUsd: candidate.costUsd ?? (isFinalCall ? observation.costUsd : null),
-          };
-          modelObservations.update(current => current.map(entry =>
-            entry.eventId === candidate.eventId ? enriched : entry));
-          recordModelObservation({ ...observation, ...enriched });
-        }
+    "model.settled"(event, ctx) {
+      const { runId, generationId, outcome } = event.data;
+      if (generationId) {
+        runGenerations.update((current) => ({ ...current, [runId]: generationId }));
       }
-      if (!finalCallMatches) {
-        // Failure-isolated providers cannot be the sole accounting authority.
-        recordModelObservation(observation);
-      }
-    },
-    "step.failed"(event, ctx) {
-      const key = stepKey(
-        ctx.session.id,
-        event.data.turnId,
-        event.data.stepIndex,
-      );
-      const step = stepRoutes.get()[key];
-      const requestedModel = step?.requestedModel ?? "unknown";
-      const route =
-        step?.route ?? executionRoute(ctx.channel.kind);
+      if (outcome !== "failed") return;
+      const step = runRoutes.get()[runId];
+      const route = step?.route ?? executionRoute(ctx.channel.kind);
       console.info(
         JSON.stringify({
           event: "known-good-review.model.failed",
           sessionId: ctx.session.id,
-          turnId: event.data.turnId,
-          stepIndex: event.data.stepIndex,
+          turnId: event.scope?.turnId ?? null,
+          runId,
           reviewKind: reviewKind(ctx.session.auth.current?.attributes ?? {}),
           phase: reviewPhase(route),
           reviewAxis: reviewAxis(route),
           attempt: route.attempt,
           memoryPolicyHash: memoryPolicyHash(),
-          requestedModel,
+          requestedModel: step?.requestedModel ?? "unknown",
           actualModel: null,
           fallbackUsed: null,
-          code: event.data.code,
+          code: event.data.error?.code ?? null,
           outcome: "failed",
         }),
       );
     },
-    async "turn.failed"(event, ctx) {
-      finishTurnTracking(ctx, event.data.turnId);
-      if (!isLifecycleOwner(ctx)) {
-        return;
-      }
-      const attributes = ctx.session.auth.current?.attributes ?? {};
-      const plan = parsedPlan(attributes);
-      const route = executionRoute(ctx.channel.kind);
-      if (plan?.kind === "full" || plan?.kind === "delta") {
-        try {
-          const trusted = trustedGitHubContext(ctx.session.auth.current);
-          const adapter = githubAdapter(trusted.installationId);
-          const limit =
-            event.data.code === "SESSION_TOKEN_LIMIT_REACHED"
-              ? sessionLimitDetailsSchema.safeParse(event.data.details)
-              : null;
-          const failure = await observedFailureEnvelope(
-            ctx,
-            event.data.turnId,
-            event.data.code,
-            limit?.success ? false : undefined,
-          );
-          const recoveryAvailable = await persistFailureEnvelope(
-            trusted,
-            failure,
-            adapter.octokit,
-          );
-          if (limit?.success) {
-            await publishBudgetExhaustedCheck({
-              context: trusted,
-              budgetAxis: limit.data.kind,
-              reviewAxis: reviewAxis(route),
-              usedTokens: limit.data.usedTokens,
-              limit: limit.data.limit,
-              octokit: adapter.octokit,
-            });
-          } else {
-            await publishFailClosedCheck({
-              context: trusted,
-              message:
-                failure && recoveryAvailable
-                  ? failureSummary(failure)
-                  : `Review execution failed closed (${symbolicErrorClass(event.data.code)}). Recovery state is unavailable; continuation is disabled.`,
-              octokit: adapter.octokit,
-            });
-          }
-        } catch (error) {
-          console.error(
-            JSON.stringify({
-              event: "known-good-review.state.fail_closed_failed",
-              error: error instanceof Error ? error.name : "unknown",
-            }),
-          );
-        }
-      }
-      try {
-        await (await ctx.getSandbox()).stop();
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            event: "known-good-review.sandbox.stop_failed",
-            error: error instanceof Error ? error.name : "unknown",
-          }),
-        );
+    "interaction.opened"(event, ctx) {
+      // A review never asks a person to continue past its budget: it stops
+      // and fails closed, as it did before Eve offered the prompt.
+      const opened = interaction(ctx.view, event.data.interactionId);
+      if (opened?.request.kind !== "budget") return;
+      // Reviews never accept a continuation, so the window is the whole session.
+      const { total } = usage(ctx.view);
+      const output = total.outputTokens >= reviewSessionOutputTokens;
+      budgetExhausted.update(() => ({
+        axis: output ? "output" : "input",
+        usedTokens: output ? total.outputTokens : total.inputTokens - total.cacheReadTokens,
+      }));
+      ctx.cancel("The review execution budget is exhausted.");
+    },
+    async "turn.settled"(event, ctx) {
+      const { turnId, outcome } = event.data;
+      const published = finishTurnTracking(ctx, turnId, outcome === "completed");
+      // Every session's runs are reconciled when its turn ends, lanes included.
+      await reconcilePendingGatewayTelemetry("turn.settled");
+      if (!isLifecycleOwner(ctx)) return;
+      if (outcome === "failed") {
+        await failTurn(ctx, turnId, event.data.error?.code ?? "TURN_FAILED");
+      } else if (outcome === "cancelled" && budgetExhausted.get()) {
+        await failTurn(ctx, turnId, "SESSION_USAGE_LIMIT_REACHED");
+      } else if (outcome === "completed" && !published) {
+        await failClosedUnpublished(ctx, turnId);
       }
     },
-    async "turn.completed"(event, ctx) {
-      const published = finishTurnTracking(ctx, event.data.turnId, true);
-      if (!isLifecycleOwner(ctx)) {
-        return;
-      }
-      const attributes = ctx.session.auth.current?.attributes ?? {};
-      const plan = parsedPlan(attributes);
-      if (
-        (plan?.kind === "full" || plan?.kind === "delta") &&
-        !published
-      ) {
-        try {
-          const trusted = trustedGitHubContext(ctx.session.auth.current);
-          const adapter = githubAdapter(trusted.installationId);
-          const failure = await observedFailureEnvelope(
-            ctx,
-            event.data.turnId,
-            "WORKFLOW_INCOMPLETE",
-          );
-          const recoveryAvailable = await persistFailureEnvelope(
-            trusted,
-            failure,
-            adapter.octokit,
-          );
-          await publishFailClosedCheck({
-            context: trusted,
-            message:
-              failure && recoveryAvailable
-                ? failureSummary(failure)
-                : "Review execution completed without publishing a validated v2 findings artifact. Recovery state is unavailable; continuation is disabled.",
-            octokit: adapter.octokit,
-          });
-        } catch (error) {
-          console.error(
-            JSON.stringify({
-              event: "known-good-review.state.fail_closed_failed",
-              error: error instanceof Error ? error.name : "unknown",
-            }),
-          );
-        }
-      }
-      try {
-        await (await ctx.getSandbox()).stop();
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            event: "known-good-review.sandbox.stop_failed",
-            error: error instanceof Error ? error.name : "unknown",
-          }),
-        );
-      }
-    },
-    async "turn.cancelled"(event, ctx) {
-      finishTurnTracking(ctx, event.data.turnId);
-      if (!isLifecycleOwner(ctx)) {
-        return;
-      }
-      try {
-        await (await ctx.getSandbox()).stop();
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            event: "known-good-review.sandbox.stop_failed",
-            error: error instanceof Error ? error.name : "unknown",
-          }),
-        );
-      }
-    },
-    async "session.waiting"() {
-      await reconcilePendingGatewayTelemetry("session.waiting");
-    },
-    async "session.completed"() {
-      await reconcilePendingGatewayTelemetry("session.completed");
-    },
-    async "session.failed"() {
-      await reconcilePendingGatewayTelemetry("session.failed");
+    async "session.ended"(event, ctx) {
+      // A session that fails outside a turn's end still logs the turn's runs.
+      const turnId = event.data.cause && "turnId" in event.data.cause ? event.data.cause.turnId : undefined;
+      if (typeof turnId === "string") finishTurnTracking(ctx, turnId);
+      await reconcilePendingGatewayTelemetry("session.ended");
     },
   },
 });

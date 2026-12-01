@@ -1,7 +1,14 @@
-// Use Eve's native root input default (40M in installed Eve 0.52.5).
-// Its quota includes completed child usage; the former 8M override could stop
-// reconciliation after every lane completed. Retain the separate output guard.
-// Compaction is not charged here, so these limits are not a provider spend cap.
+import type { TokenUsage } from "eve";
+
+/** Output tokens one review session may generate before it stops. */
+export const reviewSessionOutputTokens = 512_000;
+/** Eve's own default: new input tokens per usage window. */
+export const reviewSessionNewInputTokens = 40_000_000;
+
+// Eve's root usage includes completed child usage. Compaction is not charged
+// here, so these limits are not a provider spend cap.
 export const reviewExecutionRootBudget = {
-  maxOutputTokensPerSession: 512_000,
-} as const;
+  sessionUsage: ({ window }: { readonly total: TokenUsage; readonly window: TokenUsage }) =>
+    window.outputTokens >= reviewSessionOutputTokens ||
+    window.inputTokens - window.cacheReadTokens >= reviewSessionNewInputTokens,
+};

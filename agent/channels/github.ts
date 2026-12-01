@@ -49,7 +49,7 @@ import {
   reviewAttemptFromState,
   withFreshReviewSessions,
 } from "../../src/github/session-routing";
-import { concludeFailedSession } from "../../src/github/session-failure";
+import { concludeFailedSession, failedSessionEvent } from "../../src/github/session-failure";
 import { publishPendingReview } from "../lib/publish-review";
 import { currentReviewReportState } from "../lib/review-report";
 
@@ -712,6 +712,39 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
 }
 
 const { credentials: githubCredentials, api: githubApi } = connectedGitHubChannel(githubConnector);
+
+/** The channel's event handlers, which replace Eve's defaults for these keys. */
+export const githubChannelEvents = {
+  // Check Runs, the result summary, and inline finding threads are the
+  // product surface. Suppress the ordinary model reply so one turn cannot
+  // create a second review surface.
+  "content.completed": () => {},
+  // A review asks no person anything: its tools never ask for approval, and
+  // a budget prompt is cancelled as it opens (agent/hooks/telemetry.ts), so
+  // no prompt is posted.
+  "interaction.opened": () => {},
+  // Replaces Eve's default failure comment for a failed session. A durable
+  // step that exhausts its retries ends the session as failed without a
+  // failed turn, so this is the only handler that sees it; it tries to
+  // conclude the running checks its review attempt owns, then posts the
+  // failure comment. A session that ends normally posts nothing.
+  "session.ended": async (event, ctx) => {
+    const failed = failedSessionEvent(event.data, ctx.session.id);
+    if (!failed) return;
+    const { state } = ctx.channel;
+    await concludeFailedSession({
+      event: failed,
+      octokitFor: (installationId) => githubAdapter(installationId).octokit,
+      postComment: (body) => ctx.channel.thread.post(body),
+      target: {
+        ...state,
+        pullRequest: state.pullRequestNumber ?? state.issueNumber,
+        reviewAttempt: reviewAttemptFromState(state),
+      },
+    });
+  },
+} satisfies NonNullable<Parameters<typeof githubChannel>[0]>["events"];
+
 const channel = githubChannel({
   botName: "slop-sheriff",
   credentials: githubCredentials,
@@ -720,27 +753,7 @@ const channel = githubChannel({
   progress: { reactions: false },
   onPullRequest,
   onComment,
-  events: {
-    // Check Runs, the result summary, and inline finding threads are the
-    // product surface. Suppress the ordinary model reply so one turn cannot
-    // create a second review surface.
-    "message.completed": () => {},
-    // Replaces Eve's default failure comment. A durable step that exhausts
-    // its retries ends the session without `turn.failed`, so this is the
-    // only handler that sees it; it tries to conclude the running checks its
-    // review attempt owns, then posts the failure comment.
-    "session.failed": (event, channel) =>
-      concludeFailedSession({
-        event,
-        octokitFor: (installationId) => githubAdapter(installationId).octokit,
-        postComment: (body) => channel.thread.post(body),
-        target: {
-          ...channel.state,
-          pullRequest: channel.state.pullRequestNumber ?? channel.state.issueNumber,
-          reviewAttempt: reviewAttemptFromState(channel.state),
-        },
-      }),
-  },
+  events: githubChannelEvents,
 });
 
 const githubRoute = channel.routes.find(

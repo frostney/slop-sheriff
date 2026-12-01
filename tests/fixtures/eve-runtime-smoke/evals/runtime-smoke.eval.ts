@@ -1,9 +1,26 @@
 import { defineEval } from "eve/evals";
 import { equals, includes } from "eve/evals/expect";
+import { calls, runs, type SessionView } from "eve/events";
+
+type Turn = { readonly events: readonly { readonly type: string; readonly data?: unknown }[] };
+
+/** The child sessions a turn opened, from its `child.opened` events. */
+function openedChildren(turn: Turn): string[] {
+  return turn.events
+    .filter((event) => event.type === "child.opened")
+    .map((event) => (event.data as { readonly sessionId: string }).sessionId);
+}
+
+/** Index of the model run that requested the named tool's first call. */
+function requestingRun(view: SessionView, name: string): number {
+  const requested = calls(view, { name })[0];
+  if (!requested?.turnId || !requested.runId) return -1;
+  return runs(view, { turnId: requested.turnId }).findIndex((run) => run.runId === requested.runId);
+}
 
 export default defineEval({
   description:
-    "Checks public GET/HEAD responses through compiled Eve routes and routed root-copy child streaming through production instrumentation.",
+    "Checks public GET/HEAD responses through compiled Eve routes, routed root-copy children, the authored review workflow, and the coordinator window, through production instrumentation.",
   tags: ["mock-model", "runtime-smoke"],
   async test(t) {
     // Exercise production channel discovery and Nitro's compiled route names.
@@ -35,105 +52,73 @@ export default defineEval({
       t.check((await t.target.fetch("/robots{.txt}", { method })).status, equals(404));
     }
 
-    const budgetSession = t.newSession();
-    const budget = await budgetSession.send("KGR-EVAL-BUDGET-ROOT");
+    const budget = await t.send("KGR-EVAL-BUDGET-ROOT");
     budget.expectOk();
-    budget.messageIncludes("BUDGET-RECONCILIATION-COMPLETE");
+    t.check(budget.reply, includes("BUDGET-RECONCILIATION-COMPLETE"));
     budget.calledTool("fixture_step", { count: 1 });
-    budget.noFailedActions();
+    budget.noFailedCalls();
 
-    const roleSession = t.newSession();
-    const roleTurn = await roleSession.send("KGR-EVAL-ROLE-ROOT");
-    roleTurn.expectOk();
-    roleTurn.messageIncludes("ROLE-RESOLUTION-COMPLETE");
-    roleTurn.noFailedActions();
+    const role = await t.send("KGR-EVAL-ROLE-ROOT");
+    role.expectOk();
+    t.check(role.reply, includes("ROLE-RESOLUTION-COMPLETE"));
+    role.noFailedCalls();
 
-    let turn = await t.send("KGR-EVAL-SUBAGENT-ROUTING");
-    if (!t.sessionId) throw new Error("Expected a root session");
-    // Delegation returns a working receipt in Eve 0.52. Continue reading the
-    // real session stream until the child result wakes and completes the root.
-    let cursor = turn.events.length;
-    const parentEvents = [...turn.events];
-    while (turn.message !== "SUBAGENT-ROUTING-COMPLETE") {
-      turn = await t.target.watchTurn(t.sessionId, { startIndex: cursor }).result();
-      cursor += turn.events.length;
-      parentEvents.push(...turn.events);
-    }
-
-    const delegated = parentEvents.find((event) => event.type === "subagent.called");
+    // The agent tool delegates as a task; the root waits for its result in the same turn.
+    const routed = await t.send("KGR-EVAL-SUBAGENT-ROUTING");
+    routed.expectOk();
+    t.check(routed.reply, includes("SUBAGENT-ROUTING-COMPLETE"));
+    routed.calledAgent("agent", { count: 1 });
+    routed.noFailedCalls();
+    const [delegated] = openedChildren(routed);
     if (!delegated) throw new Error("Expected a delegated child session");
-    const child = await t.target.attachSession(delegated.data.childSessionId);
+    const child = t.target.attach(delegated);
+    await child.nextTurn();
     child.succeeded();
     child.calledTool("fixture_step", { count: 1, input: { marker: "routing" } });
     child.messageIncludes("SUBAGENT-CHILD-COMPLETE");
 
-    const initial = await t.target.attachSession(t.sessionId);
-    initial.succeeded();
-    turn.noFailedActions();
-    initial.calledSubagent("agent", {
-      count: 1,
-    });
-    t.eventOrder([
-      { type: "subagent.called", data: { childSessionId: delegated.data.childSessionId }, count: 1 },
-      { type: "message.received", data: { message: /Result:\nSUBAGENT-CHILD-COMPLETE/ }, count: 1 },
-      { type: "message.completed", data: { message: "SUBAGENT-ROUTING-COMPLETE" }, count: 1 },
-    ]);
-    t.messageIncludes("SUBAGENT-ROUTING-COMPLETE");
-
-    // The waiting Workflow must finish its child before the same parent turn
-    // returns. This also proves Eve builds and executes without an app SDK pin.
+    // The waiting Workflow must finish its child before the same parent turn returns.
     const workflowTurn = await t.send("KGR-EVAL-WORKFLOW-ROUTING");
     workflowTurn.expectOk();
     workflowTurn.calledTool("fixture_workflow", { count: 1 });
-    t.messageIncludes("WORKFLOW-ROUTING-COMPLETE");
-    workflowTurn.noFailedActions();
-    const workflowDelegation = workflowTurn.events.find((event) => event.type === "subagent.called");
-    if (!workflowDelegation) throw new Error("Expected a Workflow child session");
-    const workflowChild = await t.target.attachSession(workflowDelegation.data.childSessionId);
-    workflowChild.succeeded();
-    workflowChild.calledTool("fixture_step", { count: 1, input: { marker: "routing" } });
-    workflowChild.messageIncludes("SUBAGENT-CHILD-COMPLETE");
+    t.check(workflowTurn.reply, includes("WORKFLOW-ROUTING-COMPLETE"));
+    workflowTurn.noFailedCalls();
+    // A workflow's child session ends with the run and its history is not
+    // kept, so the parent's tool result (checked by the mock) carries its
+    // reply; the run opened exactly one child.
+    if (openedChildren(workflowTurn).length !== 1) throw new Error("Expected one Workflow child session");
 
     const authored = await t.send("KGR-EVAL-AUTHORED-ROOT");
     authored.expectOk();
-    authored.calledTool("review_workflow", { count: 1 });
-    t.messageIncludes("AUTHORED-REVIEW-COMPLETE");
-    authored.noFailedActions();
-    const children = authored.events.filter((event) => event.type === "subagent.called");
-    if (new Set(children.map((event) => event.data.childSessionId)).size !== 5) throw new Error("Expected three lanes, one scout, and a fresh continuation");
-    for (const event of children) {
-      const child = await t.target.attachSession(event.data.childSessionId);
-      child.succeeded();
-    }
+    authored.calledTool("workflow", { count: 1 });
+    t.check(authored.reply, includes("AUTHORED-REVIEW-COMPLETE"));
+    authored.noFailedCalls();
+    const lanes = openedChildren(authored);
+    if (new Set(lanes).size !== 5) throw new Error(`Expected three lanes, one scout, and a fresh continuation: ${lanes.length}`);
 
-    const repeated = await t.send("KGR-EVAL-AUTHORED-REPEAT");
-    repeated.messageIncludes("AUTHORED-REPLAY-COMPLETE");
-    repeated.noFailedActions();
-    const repeatedChildren = repeated.events.filter((event) => event.type === "subagent.called");
-    if (new Set(repeatedChildren.map((event) => event.data.childSessionId)).size !== 3) throw new Error("Same-root replay did not reuse complete checkpoints");
+    const repeated = await authored.session.send("KGR-EVAL-AUTHORED-REPEAT");
+    t.check(repeated.reply, includes("AUTHORED-REPLAY-COMPLETE"));
+    repeated.noFailedCalls();
+    if (new Set(openedChildren(repeated)).size !== 3) throw new Error("Same-root replay did not reuse complete checkpoints");
 
-    const guardedSession = t.newSession();
-    const guarded = await guardedSession.send("KGR-EVAL-ROOT-GUARD");
-    guarded.messageIncludes("ROOT-GUARD-COMPLETE");
-    const guardedChildren = guarded.events.filter((event) => event.type === "subagent.called");
-    if (guardedChildren.length !== 1 || !guardedChildren[0]) throw new Error("Nested orchestration dispatched grandchildren");
-    const guardedChild = await t.target.attachSession(guardedChildren[0].data.childSessionId);
-    guardedChild.succeeded();
-    guardedChild.calledTool("review_workflow", { status: "failed", count: 1 });
-    guardedChild.notCalledTool("agent");
+    const guarded = await t.send("KGR-EVAL-ROOT-GUARD");
+    t.check(guarded.reply, includes("ROOT-GUARD-COMPLETE"));
+    const guardedChildren = openedChildren(guarded);
+    // The child's mock fails unless its own workflow call was rejected at
+    // entry; one child means it dispatched no grandchildren.
+    if (guardedChildren.length !== 1) throw new Error("Nested orchestration dispatched grandchildren");
 
-    const concurrentSession = t.newSession();
-    const concurrent = await concurrentSession.send("KGR-EVAL-CONCURRENT-ROOT");
-    concurrent.messageIncludes("CONCURRENT-GUARD-COMPLETE");
-    const concurrentChildren = concurrent.events.filter((event) => event.type === "subagent.called");
-    if (new Set(concurrentChildren.map((event) => event.data.childSessionId)).size !== 5) throw new Error("Concurrent invocation admitted duplicate lanes");
+    const concurrent = await t.send("KGR-EVAL-CONCURRENT-ROOT");
+    t.check(concurrent.reply, includes("CONCURRENT-GUARD-COMPLETE"));
+    if (new Set(openedChildren(concurrent)).size !== 5) throw new Error("Concurrent invocation admitted duplicate lanes");
 
-    const windowSession = t.newSession();
-    const window = await windowSession.send("KGR-EVAL-WINDOW-ROOT");
-    window.event("turn.failed");
-    const requested = window.events.find((event) => event.type === "actions.requested" && event.data.actions.some((action) => "toolName" in action && action.toolName === "review_workflow"));
-    if (!requested || requested.type !== "actions.requested" || requested.data.stepIndex !== 16) throw new Error("Workflow cutoff was not exercised at step sixteen");
-    if (window.events.some((event) => event.type === "subagent.called")) throw new Error("Workflow cutoff dispatched a child");
-    if (!JSON.stringify(window.events).includes("further workflow dispatch, delegation and waiting are forbidden")) throw new Error("Workflow cutoff did not fail through the application hook");
+    // After sixteen coordinator model calls, the window policy denies the
+    // workflow call itself: nothing is dispatched and the turn goes on.
+    const window = await t.send("KGR-EVAL-WINDOW-ROOT");
+    window.expectOk();
+    window.calledTool("workflow", { status: "rejected", count: 1 });
+    t.check(window.reply, includes("WINDOW-DENIED"));
+    t.check(requestingRun(window.view, "workflow"), equals(16));
+    if (openedChildren(window).length > 0) throw new Error("The closed window dispatched a child");
   },
 });

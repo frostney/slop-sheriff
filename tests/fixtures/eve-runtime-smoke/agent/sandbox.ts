@@ -1,7 +1,5 @@
 import { defineSandbox } from "eve/sandbox";
-import { justbash } from "eve/sandbox/just-bash";
-import { serializeSandboxMetadata } from "./lib/sandbox-lifecycle";
+import { JustBashSandbox } from "eve/sandbox/just-bash";
 
-export default defineSandbox({
-  backend: serializeSandboxMetadata(justbash()),
-});
+export const environment = JustBashSandbox.environment();
+export default defineSandbox(() => environment.open());

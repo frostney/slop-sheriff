@@ -71,7 +71,7 @@ export function withAcceptedReviewState<TState>(
       headSha: head,
       ...attempt === null ? {} : { [reviewAttemptStateKey]: attempt },
     },
-  } as ChannelSendOptions<TState>;
+  } as unknown as ChannelSendOptions<TState>;
 }
 
 export function withFreshReviewSessions<TState>(
@@ -81,21 +81,18 @@ export function withFreshReviewSessions<TState>(
     const current = from(address);
     return {
       cancel: (options) => current.cancel(options),
-      clear: () => current.clear(),
-      compact: () => current.compact(),
-      reset: (options) => current.reset(options),
-      respond: (responses, options) => current.respond(responses, options),
+      clear: (options) => current.clear(options),
+      compact: (options) => current.compact(options),
+      create: (options) => current.create(options),
+      end: (options) => current.end(options),
+      respond: (answers, options) => current.respond(answers, options),
       send: async (message, options) => {
         const freshReview = startsFreshReviewSession(options.auth);
-        if (freshReview) {
-          await current.reset({ reason: "new review dispatch" });
-        }
-        return from(address).send(
-          message,
-          freshReview
-            ? { ...withAcceptedReviewState(options), mode: "task" }
-            : options,
-        );
+        if (!freshReview) return current.send(message, options);
+        // A new review dispatch retires the address's session, so the review
+        // starts in a fresh session that carries no earlier review's history.
+        await current.end({ reason: "new review dispatch" });
+        return from(address).send(message, withAcceptedReviewState(options));
       },
     };
   };

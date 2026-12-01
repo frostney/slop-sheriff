@@ -16,7 +16,7 @@ import * as connectChannel from "../src/github/connect-channel";
 
 // Exercise the production channel module: only Vercel Connect credentials and
 // the installation Octokit are replaced, so the test fails if the channel stops
-// registering `session.failed` or stops reading the attempt from its state.
+// registering its failed-session handler or stops reading the attempt from its state.
 
 interface Run {
   readonly id: number;
@@ -97,7 +97,7 @@ afterAll(() => {
   installation.mockRestore();
 });
 
-const { default: channel } = await import("../agent/channels/github");
+const { default: channel, githubChannelEvents } = await import("../agent/channels/github");
 
 type Adapter = Record<string, unknown> & {
   createAdapterContext(input: { state: unknown; ctx: unknown; session: unknown }): unknown;
@@ -154,16 +154,25 @@ test("the registered channel handler concludes the failed attempt's checks from 
     baseline: null, updatedAt: "2026-11-25T10:00:00.000Z",
   }) });
 
-  const handler = adapter["session.failed"];
-  expect(typeof handler).toBe("function");
-  await (handler as (data: unknown, context: unknown) => Promise<void>)(
+  // A durable step that exhausts its retries ends the session as failed.
+  // Eve registers the channel's handler on its adapter; the handler itself
+  // runs with the channel context the adapter builds from the session state.
+  expect(typeof adapter["session.ended"]).toBe("function");
+  const channelContext = adapter.createAdapterContext({ state, ctx: undefined, session: { id: "wrun_test" } });
+  await githubChannelEvents["session.ended"](
     {
-      code: "FatalError",
-      details: { errorId: "a24f285c", name: "FatalError" },
-      message: "Step failed after 3 retries",
-      sessionId: "wrun_test",
-    },
-    adapter.createAdapterContext({ state, ctx: undefined, session: undefined }),
+      type: "session.ended",
+      data: {
+        outcome: "failed",
+        error: { code: "FatalError", name: "FatalError", message: "Step failed after 3 retries", id: "a24f285c" },
+      },
+    } as Parameters<typeof githubChannelEvents["session.ended"]>[0],
+    { channel: channelContext, session: { id: "wrun_test" } } as unknown as Parameters<typeof githubChannelEvents["session.ended"]>[1],
+  );
+  // A session that ends normally posts nothing and touches no check.
+  await githubChannelEvents["session.ended"](
+    { type: "session.ended", data: { outcome: "completed" } } as Parameters<typeof githubChannelEvents["session.ended"]>[0],
+    { channel: channelContext, session: { id: "wrun_test" } } as unknown as Parameters<typeof githubChannelEvents["session.ended"]>[1],
   );
 
   expect(runs.map((run) => [run.status, run.conclusion])).toEqual(

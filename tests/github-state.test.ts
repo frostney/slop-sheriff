@@ -1,9 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type {
-  ChannelFrom,
-  ChannelSendOptions,
-  Session,
-} from "eve/channels";
+import type { ChannelFrom } from "eve/channels";
 import type { SessionAuthContext } from "eve/context";
 import {
   decodeReviewState,
@@ -197,38 +193,36 @@ describe("GitHub-owned state and telemetry", () => {
 
     const events: string[] = [];
     const from = (() => ({
-      reset: async () => {
-        events.push("reset");
-        return {
-          previousSessionId: "old-session",
-          status: "reset" as const,
-        };
+      end: async (options?: { readonly reason?: string }) => {
+        events.push(`end:${options?.reason ?? ""}`);
+        return {};
       },
-      send: async (_message: unknown, options: ChannelSendOptions) => {
-        events.push(`send:${options.mode ?? "conversation"}`);
-        return {} as Session;
+      send: async () => {
+        events.push("send");
+        return {};
       },
     })) as unknown as ChannelFrom;
     const routed = withFreshReviewSessions(from);
     await routed("repo:1:pull:53").send("review", {
       auth: reviewAuth("full"),
     });
-    expect(events).toEqual(["reset", "send:task"]);
+    // The address's earlier session ends first, so the review starts fresh.
+    expect(events).toEqual(["end:new review dispatch", "send"]);
 
     events.length = 0;
     await routed("repo:1:pull:53").send("Approve", {
       auth: reviewAuth("full", "review-control-response"),
     });
-    expect(events).toEqual(["send:conversation"]);
+    expect(events).toEqual(["send"]);
   });
 
   test("pins a fresh review session's channel state to the review it was accepted for", async () => {
     const sent: unknown[] = [];
     const from = (() => ({
-      reset: async () => ({ previousSessionId: "old-session", status: "reset" as const }),
+      end: async () => ({}),
       send: async (_message: unknown, options: { readonly state?: unknown }) => {
         sent.push(options.state);
-        return {} as Session;
+        return {};
       },
     })) as unknown as ChannelFrom<{ headSha: string | null; owner: string }>;
     const routed = withFreshReviewSessions(from);

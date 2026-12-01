@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { RuntimeSandboxSession } from "eve/sandbox";
+import type { VercelSandboxSession } from "eve/sandbox/vercel";
 import { Tiktoken } from "js-tiktoken/lite";
 import o200kBase from "js-tiktoken/ranks/o200k_base";
 import { z } from "zod";
@@ -103,7 +103,7 @@ function matchesPreparedScope(
 }
 
 async function prepareCommonHistory(
-  sandbox: RuntimeSandboxSession,
+  sandbox: VercelSandboxSession,
   identity: ReviewEvidenceLedgerIdentity,
   files: ReviewFileScope,
 ) {
@@ -157,7 +157,7 @@ async function prepareCommonHistory(
 }
 
 async function preparedLedger(
-  sandbox: RuntimeSandboxSession,
+  sandbox: VercelSandboxSession,
   identity: ReviewEvidenceLedgerIdentity,
   files: ReviewFileScope,
 ): Promise<ReviewEvidenceLedger | null> {
@@ -188,7 +188,7 @@ async function preparedLedger(
 }
 
 export async function prepareReviewEvidence(
-  sandbox: RuntimeSandboxSession,
+  sandbox: VercelSandboxSession,
   trusted: TrustedGitHubContext,
   inputFiles: unknown,
   input: {

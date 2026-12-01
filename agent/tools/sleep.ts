@@ -1,3 +1,1 @@
-import { sleep } from "eve/tools/sleep";
-
-export default sleep();
+export { sleep as default } from "eve/tools/sleep";

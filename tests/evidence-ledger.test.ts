@@ -2,7 +2,7 @@ import { authenticatedEvidenceSandbox } from "../src/review/authenticated-eviden
 import { createHash } from "node:crypto";
 import { describe, expect, spyOn, test } from "bun:test";
 import { reviewRouteState } from "../agent/lib/review-route";
-import type { RuntimeSandboxSession } from "eve/sandbox";
+import type { VercelSandboxSession } from "eve/sandbox/vercel";
 import {
   GitHubEvidenceError,
   prepareExactHeadGitHubEvidence,
@@ -326,7 +326,7 @@ describe("exact-head evidence replay", () => {
     };
 
     const reused = await prepareReviewEvidence(
-      runtime as unknown as RuntimeSandboxSession,
+      runtime as unknown as VercelSandboxSession,
       trusted,
       [],
       preparation,
@@ -383,7 +383,7 @@ describe("exact-head evidence replay", () => {
     const ledgerPath = reviewEvidenceLedgerPath(identity.patchFingerprint);
     await runtime.writeTextFile({ path: ledgerPath, content: JSON.stringify({ ...ledger, identity: { ...identity, executionRevision: "review-evidence-v2" } }) });
     await expect(prepareReviewEvidence(
-      runtime as unknown as RuntimeSandboxSession, trusted, [], preparation,
+      runtime as unknown as VercelSandboxSession, trusted, [], preparation,
     )).rejects.toThrow("review-evidence-v3");
     await runtime.writeTextFile({
       path: ledgerPath,
@@ -391,7 +391,7 @@ describe("exact-head evidence replay", () => {
     });
     await expect(
       prepareReviewEvidence(
-        runtime as unknown as RuntimeSandboxSession,
+        runtime as unknown as VercelSandboxSession,
         trusted,
         [],
         preparation,

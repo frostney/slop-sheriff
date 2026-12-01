@@ -17,7 +17,8 @@ export default otelIntegration({
     );
     const route: ReviewRoute =
       input.channel.kind === "subagent"
-        ? reviewRouteState.get() ?? parseSubagentRoute(input.modelInput.messages)
+        ? reviewRouteState.get() ??
+          parseSubagentRoute(input.modelInput.messages as Parameters<typeof parseSubagentRoute>[0])
         : { role: "coordinator", attempt: 0 };
     const chain = chainForRoute(config, route);
     return {

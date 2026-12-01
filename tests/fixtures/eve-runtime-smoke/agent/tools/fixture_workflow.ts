@@ -6,11 +6,10 @@ export default defineWorkflowTool({
   inputSchema: z.strictObject({ message: z.string().min(1) }),
   async execute({ message }, ctx) {
     "use workflow";
-    return await ctx.agent({
-      key: "lane:engineering-quality:0",
-      target: "agent",
-      message,
-    });
+    const response = await ctx.agent("agent").send(message, { signal: ctx.abortSignal });
+    const result = await response.result();
+    if (result.status !== "completed") throw new Error(`Routed child ${result.status}`);
+    return result.reply;
   },
   toModelOutput(output) {
     return toolOutput.json(output);

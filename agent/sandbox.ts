@@ -1,42 +1,30 @@
-import { defaultBackend, defineSandbox } from "eve/sandbox";
-import type { VercelSandboxBootstrapUseOptions } from "eve/sandbox/vercel";
+import { defineSandbox } from "eve/sandbox";
+import { VercelSandbox } from "eve/sandbox/vercel";
 import { githubOnlyNetworkPolicy } from "../src/github/review-workspace";
 
 /**
- * Template settings that keep a deployed Vercel sandbox template usable for as
- * long as a deployment references it.
+ * Reviews run in Vercel Sandboxes, with GitHub as the only network peer.
  *
- * A deployed runtime opens every review sandbox from the template that
- * `eve build` prewarmed, and cannot rebuild it. Eve 0.52.5 creates that
- * template record with `persistent: false`, which Vercel reclaims after a few
- * idle days, and snapshots it without an expiration, so the snapshot takes the
- * provider default of 30 days after last use. Either loss makes every review
- * fail on start until the next deploy. Bootstrap options are applied to the
- * template sandbox only, before eve snapshots it; review sessions keep the
- * provider's default snapshot expiration.
+ * `eve build` snapshots the template every review sandbox starts from, and a
+ * deployed runtime never rebuilds a missing one. Eve snapshots the template
+ * with these options and no expiration of its own, so Vercel applies
+ * `snapshotExpiration`: 0 keeps the template for as long as a deployment
+ * references it.
  */
-export const durableVercelTemplate = {
-  persistent: true,
+export const reviewTemplateOptions = {
+  networkPolicy: githubOnlyNetworkPolicy,
+  resources: { vcpus: 2 },
   snapshotExpiration: 0,
-} as const satisfies VercelSandboxBootstrapUseOptions;
+} as const;
 
-export default defineSandbox<VercelSandboxBootstrapUseOptions>({
-  backend: defaultBackend({
-    vercel: {
-      networkPolicy: githubOnlyNetworkPolicy,
-      resources: { vcpus: 2 },
-    },
-    microsandbox: {
-      cpus: 2,
-      memoryMiB: 4096,
-      networkPolicy: githubOnlyNetworkPolicy,
-    },
-    // Docker cannot broker per-domain credentials. Keep its local fallback
-    // offline; microsandbox is the faithful local security model.
-    docker: { networkPolicy: "deny-all" },
-  }),
-  // Local backends ignore these Vercel-only options.
-  async bootstrap({ use }) {
-    await use(durableVercelTemplate);
-  },
-});
+/**
+ * Review sessions are created with Vercel's default snapshot lifetime instead
+ * (30 days after a snapshot's last use), so their own snapshots still expire.
+ */
+export const reviewSessionOptions = {
+  snapshotExpiration: 2_592_000_000,
+} as const;
+
+export const environment = VercelSandbox.environment(reviewTemplateOptions);
+
+export default defineSandbox(() => environment.open(reviewSessionOptions));

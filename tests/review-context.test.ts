@@ -34,6 +34,7 @@ import {
 import { reviewReportDraftSchema } from "../src/review/report-assembly";
 import {
   coordinatorReviewSteps,
+  coordinatorChannelKind,
   coordinatorReviewWindowClosed,
   reviewLaneProbeSteps,
   reviewLaneProbeWindowClosed,
@@ -620,14 +621,14 @@ describe("review lane checkpoint", () => {
   test("moves a fresh review coordinator into checkpoint and publish mode", () => {
     expect(
       coordinatorReviewWindowClosed({
-        channelKind: "github",
+        channelKind: coordinatorChannelKind,
         reviewKind: "full",
         stepIndex: coordinatorReviewSteps - 1,
       }),
     ).toBe(false);
     expect(
       coordinatorReviewWindowClosed({
-        channelKind: "github",
+        channelKind: coordinatorChannelKind,
         reviewKind: "delta",
         stepIndex: coordinatorReviewSteps,
       }),
