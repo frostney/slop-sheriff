@@ -7,6 +7,7 @@ import {
   reviewCheckOwner,
   validateReportPublicationIdentity,
 } from "../../src/github/publication";
+import type { ReviewState } from "../../src/github/review-state";
 import type { TrustedGitHubContext } from "../../src/github/trusted-context";
 import {
   reportAssemblyStateSchema,
@@ -28,35 +29,36 @@ export async function publishPendingReview(input: {
   readonly octokit: Octokit;
   readonly staged?: ReportAssemblyState;
   /**
-   * The staged report a publication-only retry admitted, with the failure
-   * stage recorded then. Publication stops, writing nothing, if the stored
-   * report, the failure envelope or the aggregate check's owner changed since.
+   * The staged record a publication-only retry admitted, and the failure
+   * envelope recorded then. Publication reads the state once more and stops,
+   * writing nothing, unless both are unchanged and the aggregate check still
+   * names the admitted attempt; it then publishes that same record.
    */
   readonly admitted?: {
-    readonly stagedAt: string;
-    readonly attempt?: string | undefined;
-    readonly failedStage: string | null;
+    readonly pending: NonNullable<ReviewState["pendingPublication"]>;
+    readonly failure: ReviewState["failure"] | null;
   };
 }) {
+  let pending: NonNullable<ReviewState["pendingPublication"]> | ReportAssemblyState;
   if (input.admitted) {
     const state = await readLatestReviewState(input.octokit, input.context);
-    const current = state?.pendingPublication;
-    if (!current || current.stagedAt !== input.admitted.stagedAt || current.attempt !== input.admitted.attempt ||
-      (state?.failure?.failedStage ?? null) !== input.admitted.failedStage) {
+    if (JSON.stringify(state?.pendingPublication ?? null) !== JSON.stringify(input.admitted.pending) ||
+      JSON.stringify(state?.failure ?? null) !== JSON.stringify(input.admitted.failure)) {
       throw new StaleRetryError("The staged report or its failure changed after the retry admitted it");
     }
-    if (input.admitted.attempt !== undefined &&
-      await reviewCheckOwner(input.octokit, input.context) !== input.admitted.attempt) {
+    const attempt = input.admitted.pending.attempt;
+    if (attempt !== undefined && await reviewCheckOwner(input.octokit, input.context) !== attempt) {
       throw new StaleRetryError("Another review attempt took over the checks after the retry admitted its report");
     }
+    pending = input.admitted.pending;
+  } else {
+    pending = input.staged
+      ? reportAssemblyStateSchema.parse(input.staged)
+      : await pendingReviewPublication({
+          context: input.context,
+          octokit: input.octokit,
+        });
   }
-  const stored = input.staged
-    ? null
-    : await pendingReviewPublication({
-        context: input.context,
-        octokit: input.octokit,
-      });
-  const pending = stored ?? reportAssemblyStateSchema.parse(input.staged);
   validateReportPublicationIdentity(input.context, pending.identity);
   if (!pending.report) {
     throw new Error("No validated review report is pending publication");

@@ -48,7 +48,12 @@ const botUser = { id: 123, login: reviewBotLogin, type: "Bot" };
 
 function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean; prState?: "open" | "closed" } = {}) {
   /** Set to make GitHub reject updates of the review state comment. */
-  const control = { rejectStateWrites: false };
+  const control = {
+    rejectStateWrites: false,
+    /** Replaces the state comment's body when it is read for the given time. */
+    swapStateOnRead: null as { readonly read: number; readonly body: string } | null,
+    stateReads: 0,
+  };
   const runs: Run[] = [];
   const comments: { id: number; body: string }[] = [];
   const writes: string[] = [];
@@ -67,7 +72,14 @@ function fakeGitHub(options: { readonly rejectAggregateUpdate?: boolean; prState
           return Response.json([]);
         }
         if (url.pathname === "/repos/acme/widget/issues/7/comments") {
-          if (method === "GET") return Response.json(comments.map((comment) => ({ ...comment, user: botUser })));
+          if (method === "GET") {
+            const swap = control.swapStateOnRead;
+            if (swap && ++control.stateReads === swap.read) {
+              const state = comments.find((comment) => comment.id === 900);
+              if (state) state.body = swap.body;
+            }
+            return Response.json(comments.map((comment) => ({ ...comment, user: botUser })));
+          }
           const created = { id: nextId++, body: String(body.body) };
           comments.push(created);
           return Response.json({ ...created, user: botUser });
@@ -389,7 +401,7 @@ test("publication stops if the staged report or the checks' owner changed after 
   const admitted = pendingPublicationRetry(admittedState!, context, stoppedAttempt(github.runs));
   expect(admitted).not.toBeNull();
   const config = parseReviewConfig("");
-  const admittedRecord = { stagedAt: admitted!.stagedAt, attempt: admitted!.attempt, failedStage: null };
+  const admittedRecord = { pending: admitted!, failure: admittedState!.failure ?? null };
 
   // A failure envelope recorded after admission makes it stale too.
   const envelope = github.comments.find((comment) => comment.id === 900)!;
@@ -458,7 +470,7 @@ test("an attempt that stopped after its verdict check but before its state is of
   expect(admitted?.report).toEqual(report);
   await publishPendingReview({
     config: parseReviewConfig(""), context, octokit: github.octokit,
-    admitted: { stagedAt: admitted!.stagedAt, attempt: admitted!.attempt, failedStage: null },
+    admitted: { pending: admitted!, failure: null },
   });
   expect(await readLatestReviewState(github.octokit, context)).toMatchObject({ baseline: { head } });
 
@@ -518,7 +530,7 @@ test("a published retry reports each axis by its own coverage, and leaves an ear
   const admitted = pendingPublicationRetry(state!, context, stoppedAttempt(github.runs));
   await publishPendingReview({
     config: parseReviewConfig(""), context, octokit: github.octokit,
-    admitted: { stagedAt: admitted!.stagedAt, attempt: admitted!.attempt, failedStage: null },
+    admitted: { pending: admitted!, failure: null },
   });
   for (const axis of active) {
     expect([axis, github.runs.find((run) => run.name === axisCheckName(axis))?.conclusion]).toEqual([axis, "success"]);
@@ -527,4 +539,43 @@ test("a published retry reports each axis by its own coverage, and leaves an ear
   // check stays, and the skip has a check of its own, newest first.
   const skipRuns = github.runs.filter((run) => run.name === axisCheckName(skipped)).sort((a, b) => b.id - a.id);
   expect(skipRuns.map((run) => run.conclusion)).toEqual(["skipped", "action_required"]);
+});
+
+test("a retry publishes the record it checked, and a same-stage envelope that changed stops it", async () => {
+  const config = parseReviewConfig("");
+  // A publication-stage failure the retry admits.
+  const github = fakeGitHub();
+  const publicationFailure = { ...identityEnvelope, failedStage: "publication" };
+  await stageThenFail(github, { failure: publicationFailure } as Partial<ReviewState>);
+  const admittedState = await readLatestReviewState(github.octokit, context);
+  const admitted = pendingPublicationRetry(admittedState!, context, stoppedAttempt(github.runs));
+  expect(admitted).not.toBeNull();
+
+  // The envelope is replaced by a retry-ineligible one at the same stage.
+  const comment = github.comments.find((candidate) => candidate.id === 900)!;
+  const original = comment.body;
+  comment.body = encodeReviewState({
+    ...admittedState!, failure: { ...publicationFailure, retryEligible: false },
+  } as ReviewState);
+  const before = github.writes.length;
+  await expect(publishPendingReview({
+    config, context, octokit: github.octokit, admitted: { pending: admitted!, failure: admittedState!.failure ?? null },
+  })).rejects.toBeInstanceOf(StaleRetryError);
+  expect(github.writes.length).toBe(before);
+  comment.body = original;
+
+  // A replacement report that appears after the check is not what is published.
+  const replacement = { ...report, scope: { ...report.scope, claim: "Replacement" } } as ReviewReport;
+  github.control.stateReads = 0;
+  github.control.swapStateOnRead = {
+    read: 2,
+    body: encodeReviewState({
+      ...admittedState!, pendingPublication: { ...admitted!, report: replacement, stagedAt: new Date().toISOString() },
+    } as ReviewState),
+  };
+  await publishPendingReview({
+    config, context, octokit: github.octokit, admitted: { pending: admitted!, failure: admittedState!.failure ?? null },
+  });
+  expect(github.control.stateReads).toBeGreaterThanOrEqual(2);
+  expect((await readLatestReviewState(github.octokit, context))?.baseline?.report.scope.claim).toBe("Fixture");
 });

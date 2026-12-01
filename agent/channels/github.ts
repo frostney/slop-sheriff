@@ -655,9 +655,7 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
               context: restored.context,
               octokit: restored.octokit,
               ...(staged ? { staged } : {}),
-              ...(pending ? {
-                admitted: { stagedAt: pending.stagedAt, attempt: pending.attempt, failedStage: failure?.failedStage ?? null },
-              } : {}),
+              ...(pending ? { admitted: { pending, failure: failure ?? null } } : {}),
             });
           } catch (error) {
             console.error("known-good-review publication retry failed", error);
