@@ -188,6 +188,17 @@ describe("Gateway routing log", () => {
       canonicalSlug: "anthropic/claude-opus-5.5", finalProvider: "anthropic",
       modelAttempts: [{ canonicalSlug: "anthropic/claude-opus-5.5", success: true, providerAttempts: [] }],
     } } })).toMatchObject({ servedModel: "anthropic/claude-opus-5.5", fallbackUsed: false });
+    // The first attempt's success settles it even when the Gateway leaves out that attempt's slug.
+    expect(gatewayRoutingRecord("anthropic/claude-opus-5.5-thinking", { gateway: { routing: {
+      canonicalSlug: "anthropic/claude-opus-5.5", modelAttempts: [{ success: true, providerAttempts: [] }],
+    } } })).toMatchObject({ servedModel: "anthropic/claude-opus-5.5", fallbackUsed: false });
+    // Without the first attempt's result or slug, whether it fell back is unknown.
+    expect(gatewayRoutingRecord("anthropic/claude-opus-5.5-thinking", { gateway: { routing: {
+      canonicalSlug: "anthropic/claude-opus-5.5", modelAttempts: [{ providerAttempts: [] }],
+    } } })).toMatchObject({ servedModel: "anthropic/claude-opus-5.5", fallbackUsed: null });
+    expect(gatewayRoutingRecord("anthropic/claude-opus-5.5-thinking", { gateway: { routing: {
+      canonicalSlug: "anthropic/claude-opus-5.5",
+    } } })).toMatchObject({ servedModel: "anthropic/claude-opus-5.5", fallbackUsed: null });
   });
 
   test("ignores malformed routing fields instead of failing the call", () => {
@@ -249,6 +260,34 @@ describe("Gateway routing log", () => {
       await drain(reader);
     }
     expect(logged).toEqual([]);
+  });
+
+  test("logs a successful call whose response has no routing metadata as nothing, and still returns it", async () => {
+    for (const gatewayMetadata of [{ cost: "0.0001", generationId: "gen_plain" }, undefined]) {
+      const providerMetadata = gatewayMetadata === undefined ? undefined : { gateway: gatewayMetadata };
+      const generated = gatewayResponding(() => Response.json({
+        content: [{ type: "text", text: "OK" }], finishReason: finish, usage, warnings: [], providerMetadata,
+      }));
+      expect((await generateText({ model: reviewGatewayModel("openai/gpt-6.2-sol", generated), prompt: "Reply." })).text).toBe("OK");
+      const streamedPlain = gatewayResponding(() => sse([
+        { type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "OK" }, { type: "text-end", id: "t" },
+        { type: "finish", finishReason: finish, usage, providerMetadata },
+      ]));
+      expect(await streamText({ model: reviewGatewayModel("openai/gpt-6.2-sol", streamedPlain), prompt: "Reply." }).text).toBe("OK");
+    }
+    expect(logged).toEqual([]);
+  });
+
+  test("logs a finish that follows an error part after an abort", async () => {
+    const { controller, open } = drivenStream();
+    const abort = new AbortController();
+    const reader = await open(abort.signal);
+    abort.abort();
+    controller.enqueue({ type: "error", error: { type: "overloaded_error" } });
+    controller.enqueue(finishPart(recorded.direct));
+    controller.close();
+    expect(await drain(reader)).toBeNull();
+    expect(logged).toMatchObject([{ outcome: "succeeded", servedModel: "openai/gpt-6.2-sol" }]);
   });
 
   test("logs a finish that arrives after an abort, because the Gateway served the call", async () => {

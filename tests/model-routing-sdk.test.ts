@@ -30,7 +30,7 @@ const auth = {
   attributes: { [routingAttribute]: `
 model: openai/gpt-5.6-sol
 agents:
-  deduplication: anthropic/claude-opus-5.5, openai/gpt-5.6-sol
+  deduplication: anthropic/claude-opus-5.5, openai/gpt-5.6-sol, openai/gpt-6.1-sol
 ` },
 };
 
@@ -118,7 +118,7 @@ describe("installed Eve child-session routing", () => {
             : "openai/gpt-5.6-sol",
       });
       if (route.role === "lane" && route.axis === "deduplication") {
-        expect(selected).toHaveProperty("modelOptions.providerOptions.gateway.models", ["openai/gpt-5.6-sol"]);
+        expect(selected).toHaveProperty("modelOptions.providerOptions.gateway.models", ["openai/gpt-5.6-sol", "openai/gpt-6.1-sol"]);
       }
       if (route.role === "scout") {
         expect(selected).toHaveProperty("modelOptions.providerOptions.openai.reasoningEffort", "xhigh");
@@ -188,10 +188,10 @@ describe("installed Eve child-session routing", () => {
     const key = process.env.AI_GATEWAY_API_KEY;
     process.env.AI_GATEWAY_API_KEY = "fixture-key";
     try {
-      // The deduplication lane routes through a two-model chain.
+      // The deduplication lane routes through a three-model chain.
       const { context, messages } = sdkChild(routingEnvelope({ role: "lane", axis: "deduplication", attempt: 0 }));
       const { model, ...selection } = resolveSelection(context, messages);
-      const models = catalog("anthropic/claude-opus-5.5", "openai/gpt-5.6-sol");
+      const models = catalog("anthropic/claude-opus-5.5", "openai/gpt-5.6-sol", "openai/gpt-6.1-sol");
       const wrapped = await prepareLikeEve(selection, model, models);
       const plain = await prepareLikeEve(selection, model.modelId, models);
       for (const prepared of [wrapped, plain]) {
@@ -202,7 +202,7 @@ describe("installed Eve child-session routing", () => {
       // What Eve and routing add reaches the wire: the ordered fallback chain,
       // Gateway auto caching (Eve adds it only to a string, so routing sets it
       // itself) and the provider safety identifier.
-      expect(requests[0]?.body).toHaveProperty("providerOptions.gateway.models", ["openai/gpt-5.6-sol"]);
+      expect(requests[0]?.body).toHaveProperty("providerOptions.gateway.models", ["openai/gpt-5.6-sol", "openai/gpt-6.1-sol"]);
       expect(requests[0]?.body).toHaveProperty("providerOptions.gateway.caching", "auto");
       expect(requests[0]?.body).toHaveProperty("providerOptions.anthropic.metadata.userId");
       expect(requests[0]?.headers).toHaveProperty("ai-language-model-id", "anthropic/claude-opus-5.5");

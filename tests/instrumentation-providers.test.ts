@@ -208,6 +208,8 @@ test("names a resolved fallback's served model in both the routing and the compl
   const generationId = recorded.primaryUnavailable.generationId;
   const fetcher = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
     if (String(input).includes("/generation")) {
+      // Answer only a lookup of this call's generation.
+      if (new URL(String(input)).searchParams.get("id") !== generationId) return Response.json({}, { status: 404 });
       return Response.json({ data: {
         id: generationId, total_cost: 0.0001, upstream_inference_cost: 0.0001, usage: 0.0001,
         created_at: "2026-11-30T12:00:00.000Z", model: "anthropic/claude-haiku-5.5", is_byok: false,

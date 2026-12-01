@@ -88,9 +88,6 @@ export function gatewayRoutingRecord(
   // names the served model too (observed 30 Nov 2026 on a fallback call).
   const servedModel = attempts.find(attempt => attempt.success === true)?.model
     ?? text(routing.canonicalSlug);
-  // Compare against the Gateway's own name for the first model it tried, so
-  // a requested alias that the catalog normalizes is not read as a fallback.
-  const firstModel = attempts[0]?.model ?? requestedModel;
   return {
     event: "known-good-review.model.routing",
     generationId: text(metadata.generationId),
@@ -98,9 +95,21 @@ export function gatewayRoutingRecord(
     outcome: "succeeded",
     servedModel,
     servedProvider: text(routing.finalProvider),
-    fallbackUsed: servedModel === null ? null : servedModel !== firstModel,
+    fallbackUsed: fallbackUsed(attempts[0], servedModel),
     attempts,
   };
+}
+
+// Whether the Gateway served the call from a model after the first it tried.
+// The first attempt's own success settles it. Without that, compare the served
+// model with the Gateway's own name for the first model, so a requested alias
+// that the Gateway normalizes is not read as a fallback; when either name is
+// missing, whether it fell back is unknown.
+function fallbackUsed(first: GatewayRoutingAttempt | undefined, servedModel: string | null): boolean | null {
+  if (first?.success === true) return false;
+  if (first?.success === false) return servedModel === null ? null : true;
+  if (first?.model == null || servedModel === null) return null;
+  return servedModel !== first.model;
 }
 
 export function gatewayFailureRecord(requestedModel: string, error: unknown): GatewayRoutingRecord {
@@ -153,10 +162,12 @@ export const gatewayRoutingMiddleware: LanguageModelMiddleware = {
     // because the Gateway did serve that call.
     const reader = stream.getReader();
     let settled = false;
+    // A failure after an abort is the abort's doing: log nothing, and leave
+    // the stream unsettled so a finish that still arrives is logged.
     const fail = (error: unknown) => {
-      if (settled) return;
+      if (settled || params.abortSignal?.aborted === true) return;
       settled = true;
-      if (params.abortSignal?.aborted !== true) logFailure(model.modelId, error);
+      logFailure(model.modelId, error);
     };
     return {
       ...rest,
