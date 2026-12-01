@@ -441,7 +441,7 @@ test("`@slop-sheriff continue` reads only the newest aggregate: an older stopped
   expect(eight.runs).toEqual(before);
 });
 
-test("a failed `@slop-sheriff continue` offers another only while the checks still belong to the staged report", async () => {
+test("a failed `@slop-sheriff continue` offers another only while the checks still belong to the staged report, and the next one publishes it", async () => {
   // The verdict is written, then the state write fails: the attempt's own
   // aggregate is reopened, so another `continue` can publish the report.
   stageOnPullRequestEight("stopped");
@@ -451,6 +451,13 @@ test("a failed `@slop-sheriff continue` offers another only while the checks sti
   expect(eight.comments.at(-1)?.body).toBe(
     "Publication retry failed. The validated report remains staged for another model-free retry.",
   );
+  // The next delivery finds the report through the reopened aggregate alone.
+  eight.failStateWrite = false;
+  expect(await commentOnPullRequestEight("@slop-sheriff continue")).toEqual([]);
+  expect(eight.runs.find((run) => run.id === 801)).toMatchObject({ status: "completed", conclusion: "success" });
+  const published = decodeReviewState(eight.comments.find((comment) => comment.id === 8500)?.body ?? "");
+  expect(published).toMatchObject({ baseline: { head: eight.head } });
+  expect(published?.pendingPublication).toBeUndefined();
 
   // Another attempt's verdict is on the aggregate when the retry fails: it is
   // left as it is, and the reply promises no retry.
