@@ -24,8 +24,9 @@ The native Eve GitHub route remains the only inbound webhook path. A thin route
 decorator recognizes GitHub App installation lifecycle payloads, verifies them
 with Eve's existing Connect OIDC verifier, and sends cleanup admission directly
 to Convex. Every other request is delegated unchanged to Eve, which creates one
-durable session per PR conversation, checks out the current PR without exposing
-the installation token, and uses `steer` to cancel stale turns.
+durable session per PR conversation and uses `steer` to cancel stale turns. The
+channel turns off Eve's own checkout; the review's trusted preparation checks
+out the pinned revisions (see [Sandbox and telemetry](#sandbox-and-telemetry)).
 
 The official Chat SDK GitHub adapter is instantiated with the same Connect
 connector and a webhook-specific installation ID. This application uses its
