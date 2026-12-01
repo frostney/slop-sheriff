@@ -90,6 +90,10 @@ const eight = {
   /** When set, another attempt takes over the aggregate after it is first read. */
   takeover: false,
   aggregateReads: 0,
+  /** When set, every write of the review state comment fails. */
+  failStateWrite: false,
+  /** When set, the aggregate carries this attempt's marker once its verdict is written. */
+  verdictOwner: null as string | null,
 };
 
 async function pullRequestEight(url: URL, method: string, init?: RequestInit): Promise<Response | null> {
@@ -119,6 +123,7 @@ async function pullRequestEight(url: URL, method: string, init?: RequestInit): P
   }
   const edited = path.match(/^\/repos\/acme\/widget\/issues\/comments\/(8\d{3})$/);
   if (method === "PATCH" && edited) {
+    if (eight.failStateWrite) return Response.json({ message: "Server Error" }, { status: 500 });
     const comment = eight.comments.find((candidate) => candidate.id === Number(edited[1]));
     if (!comment) return Response.json({ message: "Not Found" }, { status: 404 });
     comment.body = String(body.body);
@@ -140,6 +145,9 @@ async function pullRequestEight(url: URL, method: string, init?: RequestInit): P
     run.status = String(body.status ?? run.status);
     run.conclusion = (body.conclusion as string | undefined) ?? null;
     if (body.output) run.output = body.output as Run["output"];
+    if (run.id === 801 && eight.verdictOwner !== null && run.conclusion === "success") {
+      run.output = { text: `<!-- slop-sheriff:review-attempt:${eight.verdictOwner} -->` };
+    }
     return Response.json({ ...run, html_url: `https://github.com/acme/widget/runs/${run.id}` });
   }
   return null;
@@ -314,6 +322,8 @@ function stageOnPullRequestEight(aggregate: "stopped" | "running" | "publishing"
   eight.writes.length = 0;
   eight.takeover = false;
   eight.aggregateReads = 0;
+  eight.failStateWrite = false;
+  eight.verdictOwner = null;
 }
 
 async function commentOnPullRequestEight(body: string) {
@@ -429,6 +439,29 @@ test("`@slop-sheriff continue` reads only the newest aggregate: an older stopped
   expect(sends).toHaveLength(1);
   expect(eight.writes).toEqual([]);
   expect(eight.runs).toEqual(before);
+});
+
+test("a failed `@slop-sheriff continue` offers another only while the checks still belong to the staged report", async () => {
+  // The verdict is written, then the state write fails: the attempt's own
+  // aggregate is reopened, so another `continue` can publish the report.
+  stageOnPullRequestEight("stopped");
+  eight.failStateWrite = true;
+  expect(await commentOnPullRequestEight("@slop-sheriff continue")).toEqual([]);
+  expect(eight.runs.find((run) => run.id === 801)).toMatchObject({ status: "completed", conclusion: "action_required" });
+  expect(eight.comments.at(-1)?.body).toBe(
+    "Publication retry failed. The validated report remains staged for another model-free retry.",
+  );
+
+  // Another attempt's verdict is on the aggregate when the retry fails: it is
+  // left as it is, and the reply promises no retry.
+  stageOnPullRequestEight("stopped");
+  eight.failStateWrite = true;
+  eight.verdictOwner = "delivery-9";
+  expect(await commentOnPullRequestEight("@slop-sheriff continue")).toEqual([]);
+  expect(eight.runs.find((run) => run.id === 801)).toMatchObject({ status: "completed", conclusion: "success" });
+  const reply = eight.comments.at(-1)?.body ?? "";
+  expect(reply).toContain("no longer belong to this staged report");
+  expect(reply).not.toContain("another model-free retry");
 });
 
 /** A session sandbox that records every call a channel event makes on it, acquiring it included. */

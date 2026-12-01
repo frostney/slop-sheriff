@@ -679,17 +679,19 @@ async function onComment(ctx: GitHubInboundContext, comment: GitHubComment) {
             }
             try {
               const message = "Publication retry failed. The validated report remains staged and no review work was rerun.";
-              if (pending?.attempt !== undefined) {
-                // Keep the attempt's own aggregate incomplete under its marker,
-                // so the next `continue` still finds the staged report.
-                await reopenStagedAttempt({
+              // Keep the attempt's own aggregate incomplete under its marker,
+              // so the next `continue` still finds the staged report. It is
+              // left alone when it no longer belongs to that attempt: then the
+              // report may have published, or another review owns the checks.
+              const retryable = pending?.attempt !== undefined
+                ? await reopenStagedAttempt({
                   attempt: pending.attempt, context: restored.context, message, octokit: restored.octokit,
-                });
-              } else {
-                await publishFailClosedCheck({ context: restored.context, message, octokit: restored.octokit });
-              }
+                })
+                : (await publishFailClosedCheck({ context: restored.context, message, octokit: restored.octokit }), true);
               await ctx.thread.post(
-                "Publication retry failed. The validated report remains staged for another model-free retry.",
+                retryable
+                  ? "Publication retry failed. The validated report remains staged for another model-free retry."
+                  : "Publication retry failed, and the review checks no longer belong to this staged report: it may have been published, or another review now owns them. The review checks were left as they are; see them for the current result.",
               );
             } catch (reportingError) {
               console.error(
