@@ -1,4 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as connect from "@vercel/connect";
+import * as appIdentity from "../src/github/app-identity";
 import { Octokit } from "@octokit/rest";
 import { reviewAppIdFrom } from "../src/github/app-identity";
 import { checkName, parseActiveReviewExternalId, reviewCheckRuns } from "../src/github/publication";
@@ -37,16 +39,15 @@ describe("the review's GitHub App", () => {
 });
 
 test("an unreadable connector, or one with no App id, logs and leaves the lookup unfiltered instead of stopping the review", async () => {
-  const { spyOn } = await import("bun:test");
-  const connect = await import("@vercel/connect");
-  const appIdentity = await import("../src/github/app-identity");
   // The preload replaces reviewAppId for every test; run the real one here.
   const stubbed = spyOn(appIdentity, "reviewAppId");
   stubbed.mockRestore();
   const metadata = spyOn(connect, "getConnectorMetadata").mockRejectedValue(new TypeError("fetch failed"));
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   try {
-    expect(await appIdentity.reviewAppId()).toBeNull();
+    // Concurrent lookups share one read, and its failure is logged once.
+    expect(await Promise.all([appIdentity.reviewAppId(), appIdentity.reviewAppId()])).toEqual([null, null]);
+    expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(JSON.stringify({
       event: "known-good-review.app_identity.unavailable", reason: "connector-unreadable", error: "TypeError",
     }));

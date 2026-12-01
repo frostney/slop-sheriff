@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { fixtureAppId } from "./preload";
 import { Octokit } from "@octokit/rest";
 import {
   axisCheckName,
@@ -89,7 +90,7 @@ function fakeGitHub(
           const matching = runs.filter((run) =>
             run.name === name && (run.headSha ?? "head") === listed[1])
             .map((run) => ({ external_id: `${run.name}:7:${run.headSha ?? "head"}`, ...run }));
-          return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching.map((run) => ({ app: { id: 101 }, ...run })) }), "url", { value: url.href });
+          return Object.defineProperty(Response.json({ total_count: matching.length, check_runs: matching.map((run) => ({ app: { id: fixtureAppId }, ...run })) }), "url", { value: url.href });
         }
         const update = url.pathname.match(/^\/repos\/acme\/widget\/check-runs\/(\d+)$/);
         if (method === "PATCH" && update) {

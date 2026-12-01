@@ -23,23 +23,25 @@ let resolved: Promise<number | null> | null = null;
  * runs, so that answer is kept and logged once; a failed read is logged and
  * tried again next time.
  */
-export async function reviewAppId(): Promise<number | null> {
-  resolved ??= getConnectorMetadata(githubConnector).then((metadata) => {
-    const id = reviewAppIdFrom(metadata.vendor);
-    if (id === null) logUnavailable({ reason: "missing-app-id" });
-    return id;
-  });
-  try {
-    return await resolved;
-  } catch (error) {
-    resolved = null;
-    logUnavailable({
-      reason: "connector-unreadable",
-      error: error instanceof Error ? error.name : "unknown",
-      ...error instanceof ConnectError ? { status: error.status ?? null, code: error.code ?? null } : {},
-    });
-    return null;
-  }
+export function reviewAppId(): Promise<number | null> {
+  // Settled once for every concurrent caller, so one failure logs once.
+  resolved ??= getConnectorMetadata(githubConnector).then(
+    (metadata) => {
+      const id = reviewAppIdFrom(metadata.vendor);
+      if (id === null) logUnavailable({ reason: "missing-app-id" });
+      return id;
+    },
+    (error: unknown) => {
+      resolved = null;
+      logUnavailable({
+        reason: "connector-unreadable",
+        error: error instanceof Error ? error.name : "unknown",
+        ...error instanceof ConnectError ? { status: error.status ?? null, code: error.code ?? null } : {},
+      });
+      return null;
+    },
+  );
+  return resolved;
 }
 
 function logUnavailable(detail: Readonly<Record<string, unknown>>): void {
