@@ -56,6 +56,25 @@ describe("dynamic Eve model routing", () => {
     });
   });
 
+  test("routes an unconfigured repository to the documented default chain", () => {
+    // Literal on purpose: the README documents this exact ordered chain, so the
+    // expectation must not come from the constant it checks.
+    const lane = childMessage(routingEnvelope({ role: "lane", axis: "deduplication", attempt: 0 }));
+    for (const [channelKind, messages] of [["channel:github", []], ["subagent", lane]] as const) {
+      expect(selectRoutedModel({ attributes: null, channelKind, messages })).toEqual({
+        model: "openai/gpt-6.2-sol",
+        modelOptions: {
+          providerOptions: {
+            gateway: {
+              caching: "auto",
+              models: ["openai/gpt-6.1-sol", "anthropic/claude-opus-5.5"],
+            },
+          },
+        },
+      });
+    }
+  });
+
   test("maps a subagent lane to its review-axis override", () => {
     expect(
       selectRoutedModel({
@@ -152,7 +171,7 @@ describe("dynamic Eve model routing", () => {
         ),
       }),
     ).toEqual({
-      model: "openai/gpt-5.6-luna",
+      model: "openai/gpt-6-luna",
       modelOptions: {
         providerOptions: {
           gateway: { caching: "auto" },

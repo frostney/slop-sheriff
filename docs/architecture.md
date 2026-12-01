@@ -299,6 +299,79 @@ using any measurement as an acceptance gate. Generation lookup failures are
 visible but do not expose prompts or source. Each metadata request has a
 five-second timeout; unresolved records remain pending. Completed, failed and
 cancelled turns release their transient tracking and flush observed usage.
+A `model.completed` record takes the served model from the generation lookup,
+because the SDK reports the requested model even after a Gateway fallback. A
+call the Gateway returned no generation id for has nothing to look up, so its
+record is logged at once with `actualModel` and `fallbackUsed` null, and it
+cannot be joined to a routing record either.
+
+Eve passes on only the Gateway's cost and generation id, so the agent wraps
+its Gateway model in `src/models/gateway-routing.ts`, which logs at most one
+`known-good-review.model.routing` record per Gateway request. Each SDK retry
+of a rejected request is a request of its own and can log its own record,
+which carries a generation id only when the Gateway returned one. A call the
+Gateway answered with routing metadata logs `outcome: "succeeded"`: the requested and served
+model, the final provider, and every model and provider attempt with its
+status code and success, each of which may be null when the Gateway leaves
+it out. A call whose response carries no routing metadata logs no success
+record. A failed call logs `outcome: "failed"` with the error class, plus
+only what that error carries: the HTTP status of the Gateway's response and
+the generation id the Gateway returned with it. A connection failure or client
+timeout has neither, and neither has a stream that failed through an error
+part or an end without a finish part, even after a 200 response or when a
+later finish part names a generation; the record is logged when the failure
+arrives. That covers a request the Gateway rejected, which includes, but is
+not only, every model in the chain failing, and a stream that failed after
+it opened: an error part, a rejected read or an end without a finish part.
+The failed record does not say which of these it was beyond its error class.
+Once the caller's signal is aborted, a failed request is logged only when it
+carries the Gateway's own HTTP response, and a rejected read or an end without
+a finish part is not logged, since the wrapper cannot tell whether the abort
+caused it. A stream the caller cancelled logs nothing. An error part is the
+Gateway's own report and is logged even after an abort, and so is a finish
+part, because the Gateway served that call. Provider error text
+is never logged.
+A routing record joins its `model.completed` record only through a non-null
+`generationId` both carry. Where they disagree on `fallbackUsed`, use the
+routing record's. It is false when the first model the Gateway tried
+succeeded, and true when that attempt failed and a later one served the call.
+Without that attempt's result, it compares the served model with the first
+model under the Gateway's own name for it, and is null when either name is
+missing. `model.completed` instead compares the lookup's model id with the
+configured id as written, so a configured alias the Gateway renames can read
+there as a fallback.
+The wrapper leaves the Gateway request unchanged while routing sets
+`gateway.caching: "auto"` itself, which Eve adds only to model id strings, and
+while every configured `-thinking` id is an exact slug in Eve's model catalog.
+For a `-thinking` id whose exact slug the catalog lacks, Eve would send a
+model id string with the `-thinking` suffix removed, while the wrapped model
+sends the id as configured. `tests/model-routing-sdk.test.ts` checks Eve's
+preparation of the selection (catalog resolution, safety identifier and
+caching) for both forms and compares the Gateway requests they produce; it
+does not run a whole Eve session. The wrapper
+does change Eve's `$eve.model` run attribute to `gateway/<model id>`.
+The same wrapper bounds one kind of tool error in the prompt it sends. When a
+tool call's input does not parse as JSON, or does not match the tool's schema,
+the AI SDK's error repeats the whole input before its `Error message:`
+diagnostic, and Eve re-sends that error on every later step. While reviewing
+PR #52 on 28 Nov, one lane re-sent a 642,832-character error
+(`tests/fixtures/runaway-tool-error-2026-11-28.json`). The bound applies only
+to a tool error that starts the way the SDK renders that error
+(`AI_InvalidToolInputError: Invalid input for tool <name>:` followed by its
+JSON-parse or type-validation cause) and is over 4,000 UTF-16 code units. The
+part before the diagnostic (the error prefix and the echoed input) then keeps
+at most its first 2,400 and last 600 units, and the diagnostic is kept whole up
+to 16,000 units, beyond that keeping at most its first 12,000 and last 3,000.
+A cut keeps a little less when it would otherwise split a surrogate pair, and
+is not made at all when it would omit fewer than 100 units, so an error just
+over 4,000 can stay whole. Every other tool result is sent unchanged,
+including other tool errors and provider-executed results in assistant
+messages. Input that parses but fails the schema also stays in the model's own
+tool call, which is sent unchanged, so for that case the bound removes the
+second copy only; input that does not parse is stored in the call as `{}`. The
+stored history keeps the full text, and the bound is deterministic, so the
+error is sent as the same bytes on every step and does not by itself break a
+prompt prefix the provider could otherwise cache.
 
 The application uses Eve's native root input quota: 40,000,000 provider-reported
 tokens in installed Eve 0.52.5. The separate output guard remains 512,000 tokens.
