@@ -244,6 +244,8 @@ describe("tool error bound", () => {
     // Over the threshold, an echo the cut would shorten by fewer than 100 characters stays whole.
     const justOver = sized(4_001, 1_000);
     expect(boundToolErrorText(justOver)).toBe(justOver);
+    const short = sized(3_099 + 1_000, 1_000);
+    expect(boundToolErrorText(short)).toBe(short);
     const saving = sized(3_100 + 1_000, 1_000);
     expect(boundToolErrorText(saving)).toContain("100 characters of this tool error omitted");
     // A diagnostic of exactly 16,000 characters is kept whole.
