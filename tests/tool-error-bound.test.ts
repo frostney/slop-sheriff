@@ -117,6 +117,13 @@ describe("tool error bound", () => {
     expect(second).toStartWith('AI_InvalidToolInputError: Invalid input for tool probe: AI_JSONParseError: JSON parsing failed: Text: {"value":"xxx');
     expect(second).toContain("characters of this tool error omitted");
     expect(second).toContain("xxxEND.\nError message: ");
+    // The whole parse diagnostic is forwarded: the SDK renders the echo as the
+    // input then ".", so the diagnostic is what follows it.
+    const echoed = `${parseEcho}${unparseableInput}.`;
+    expect(fullError.startsWith(echoed)).toBeTrue();
+    const diagnostic = fullError.slice(echoed.length);
+    expect(diagnostic.length).toBeGreaterThan("\nError message: ".length);
+    expect(second).toEndWith(diagnostic);
     // Byte-identical on the next step.
     expect(firstToolError(prompts[2])).toBe(second);
     // The stored conversation keeps the full error, and the model's own call
@@ -211,6 +218,49 @@ describe("tool error bound", () => {
     expect(prompt).toEqual(before);
   });
 
+  test("keeps the other results of a tool message, in order, when it clips one", () => {
+    const echo = `${parseEcho}${"z".repeat(20_000)}.\nError message: bad`;
+    const prompt = [
+      { role: "tool" as const, content: [
+        { type: "tool-result" as const, toolCallId: "a", toolName: "read", output: { type: "text" as const, value: "first" } },
+        { type: "tool-result" as const, toolCallId: "b", toolName: "probe", output: { type: "error-text" as const, value: echo } },
+        { type: "tool-result" as const, toolCallId: "c", toolName: "read", output: { type: "text" as const, value: "third" } },
+      ] },
+    ];
+    const before = structuredClone(prompt);
+    const bounded = boundToolErrors(prompt);
+    expect(prompt).toEqual(before);
+    const parts = bounded[0]?.content as typeof prompt[0]["content"];
+    expect(parts.map(part => part.toolCallId)).toEqual(["a", "b", "c"]);
+    expect(parts[0]).toBe(prompt[0]!.content[0]!);
+    expect(parts[2]).toBe(prompt[0]!.content[2]!);
+    expect(parts[1]?.output.value).toBe(boundToolErrorText(echo));
+    expect(parts[1]?.output.value.length).toBeLessThan(echo.length);
+  });
+
+  test("keeps at most the stated UTF-16 widths when every character is outside the BMP", () => {
+    const emoji = "\u{1F600}";
+    const echo = `${parseEcho}${emoji.repeat(5_000)}`;
+    const diagnostic = `\nError message: ${emoji.repeat(10_000)}`;
+    const bounded = boundToolErrorText(echo + diagnostic);
+    const notice = /\n\[… \d+ characters of this tool error omitted …\]\n/g;
+    const segments = bounded.split(notice);
+    expect(segments).toHaveLength(3);
+    const [echoHead, middle, diagnosticTail] = segments as [string, string, string];
+    const split = middle.indexOf("\nError message: ");
+    const [echoTail, diagnosticHead] = [middle.slice(0, split), middle.slice(split)];
+    // Each kept piece is the exact start or end of its segment, at most its
+    // width, and one unit less only where a pair straddles the cut.
+    for (const [piece, width, source, atStart] of [
+      [echoHead, 2_400, echo, true], [echoTail, 600, echo, false],
+      [diagnosticHead, 12_000, diagnostic, true], [diagnosticTail, 3_000, diagnostic, false],
+    ] as const) {
+      expect(width - piece.length).toBeGreaterThanOrEqual(0);
+      expect(width - piece.length).toBeLessThanOrEqual(1);
+      expect(atStart ? source.startsWith(piece) : source.endsWith(piece)).toBeTrue();
+    }
+  });
+
   test("counts both limits in UTF-16 code units, as JavaScript string length does", () => {
     const emoji = "\u{1F600}";
     // 4,001 code units but 4,000 code points: over the threshold, so the echo is cut.
@@ -293,7 +343,8 @@ describe("tool error bound", () => {
       for (const value of [
         `${p}${"a".repeat(2_000 - p.length + offset)}${emoji.repeat(1_000)}${"a".repeat(20_000)}\nError message: bad`,
         `${p}${"a".repeat(20_000)}${emoji.repeat(1_000)}${"a".repeat(offset + 3)}\nError message: bad`,
-        `${p}x\nError message: ${"d".repeat(12_000 + offset)}${emoji.repeat(3_000)}${"d".repeat(10_000)}`,
+        // The diagnostic's head cut at 12,000 units, counted from its "\nError message: " marker.
+        `${p}x\nError message: ${"d".repeat(12_000 - 16 + offset)}${emoji.repeat(3_000)}${"d".repeat(10_000)}`,
         // A supplementary character right where the diagnostic's last 3,000 characters start.
         `${p}x\nError message: ${"d".repeat(14_000)}${emoji.repeat(3)}${"d".repeat(2_999 + offset)}`,
         `${p}${"a".repeat(2_400 - p.length + offset)}${emoji.repeat(500)}${"b".repeat(9_000)}${emoji.repeat(400)}${"c".repeat(offset + 3)}\nError message: bad`,
