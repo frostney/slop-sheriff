@@ -44,9 +44,9 @@ function respond(request: MockModelRequest): MockModelResponse | string {
   }
 
   if (prompt.includes("KGR-EVAL-ROLE-CHILD")) {
-    if (!prompt.includes("Freeze these expectations before running the candidate") || system.includes("Call workflow once")) throw new Error("Specialist inherited the wrong role policy");
+    if (!prompt.includes("Freeze these expectations before judging the tests against the implementation") || system.includes("Call workflow once")) throw new Error("Specialist inherited the wrong role policy");
     // Every child shares the one child policy; its task policy arrives once, in the message.
-    if (!system.includes(reviewChildInstructions()) || system.includes("Freeze these expectations before running the candidate")) {
+    if (!system.includes(reviewChildInstructions()) || system.includes("Freeze these expectations before judging the tests against the implementation")) {
       throw new Error("A child's system prompt is not the shared child policy");
     }
     return "ROLE-CHILD-COMPLETE";
@@ -102,6 +102,8 @@ function respond(request: MockModelRequest): MockModelResponse | string {
 
   if (prompt.includes("KGR-EVAL-AUTHORED-CHILD")) {
     const route = parseSubagentRoute(request.userMessages.map((content) => ({ role: "user", content })));
+    // A warm child writes the prompt cache and generates nothing, as the provider's prewarm does.
+    if (route.role === "warm") return { text: "", usage: { inputTokens: 1_000, outputTokens: 0 } };
     if (route.role === "scout") return { toolCalls: [{ name: "eve__reply", input: { request: "lookup", evidence: "found-symbol", limitations: [] } }] };
     if (route.role !== "lane") throw new Error("Invalid authored child route");
     if (route.attempt === 1 && !prompt.includes("found-symbol")) throw new Error("Fresh continuation lost scout evidence");

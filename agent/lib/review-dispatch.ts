@@ -31,7 +31,8 @@ export async function dispatchReviewChild(
   dispatch: ReviewChildDispatch,
 ): Promise<unknown> {
   const response = await ctx.agent("agent").send(dispatch.message, {
-    outputSchema: dispatch.outputSchema,
+    // A warm child returns nothing, so it has no schema to satisfy.
+    ...(dispatch.outputSchema ? { outputSchema: dispatch.outputSchema } : {}),
     signal: ctx.abortSignal,
   });
   const result = await response.result();

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { reviewAxes, type ReviewAxis } from "./axes";
 import { routingEnvelope } from "../models/routing";
 import type { CheckpointAttestation } from "./checkpoint-attestation";
-import { reviewTaskInstructions } from "./policy";
+import { laneCheckpointNotice, reviewTaskInstructions, warmTaskInstructions, type LaneCheckpointState } from "./policy";
 
 export const reviewDispatchLimit = 16;
 export const reviewWorkflowInputSchema = z.strictObject({
@@ -21,6 +21,11 @@ export type LaneReceipt = z.infer<typeof laneReceiptSchema>;
 export type ScoutReceipt = z.infer<typeof scoutReceiptSchema>;
 export interface ReviewOrchestrationPlan {
   readonly activeAxes: readonly ReviewAxis[];
+  /**
+   * One axis per distinct lane model that supports prompt prewarming, in lane
+   * order. The model of each is warmed once before the lanes start.
+   */
+  readonly warmAxes: readonly ReviewAxis[];
   readonly commonPrefix: string;
   readonly baseSha: string;
   readonly headSha: string;
@@ -31,7 +36,8 @@ export interface ReviewChildDispatch {
   /** Names the dispatch in errors: role, axis, attempt and scout request. */
   readonly label: string;
   readonly message: string;
-  readonly outputSchema: Record<string, z.infer<ReturnType<typeof z.json>>>;
+  /** Absent for a warm child, which returns nothing. */
+  readonly outputSchema?: Record<string, z.infer<ReturnType<typeof z.json>>>;
 }
 
 /** Deterministic authored protocol; Eve owns durable execution and child failures. */
@@ -40,20 +46,35 @@ export async function orchestrateReview(input: {
   readonly call: (dispatch: ReviewChildDispatch) => Promise<unknown>;
   /** Verifies a lane's receipt; the lane attests to the workflow call that opened it. */
   readonly verifyLane: (raw: unknown, axis: ReviewAxis, attempt: number) => Promise<{ receipt: LaneReceipt; attestation: CheckpointAttestation }>;
+  /** The lane's checkpoint before its first attempt, so a lane reads one only when it exists. */
+  readonly checkpointState: (axis: ReviewAxis) => Promise<LaneCheckpointState>;
 }): Promise<{ complete: true; activeAxes: readonly ReviewAxis[] }> {
   const axes = input.plan.activeAxes;
   if (axes.length === 0 || new Set(axes).size !== axes.length || axes.some((axis) => !reviewAxes.includes(axis))) throw new Error("Review orchestration requires unique trusted axes");
   let dispatchCount = 0;
+  const dispatchWarm = (label: string, message: string) => {
+    if (++dispatchCount > reviewDispatchLimit) throw new Error("Review dispatch budget exhausted");
+    return input.call({ label, message });
+  };
   const dispatch = (label: string, message: string, schema: typeof laneReceiptSchema | typeof scoutReceiptSchema) => {
     if (++dispatchCount > reviewDispatchLimit) throw new Error("Review dispatch budget exhausted");
     return input.call({ label, message, outputSchema: z.record(z.string(), z.json()).parse(z.toJSONSchema(schema)) });
   };
+  if (input.plan.warmAxes.some((axis) => !axes.includes(axis))) throw new Error("Cache warming requires trusted lane axes");
+  const states = new Map(await Promise.all(axes.map(async (axis) => [axis, await input.checkpointState(axis)] as const)));
+  // The lanes share one cached prefix. Each warm child writes it for its model
+  // and generates nothing; the lanes start only after every write has finished.
+  // A lane with a complete checkpoint still runs a short call to return a fresh
+  // attestation, on the same prefix, so the warm child always runs.
+  await Promise.all(input.plan.warmAxes.map((axis) => dispatchWarm(`warm ${axis}`, `${routingEnvelope({ role: "warm", axis, attempt: 0 })}\n${warmTaskInstructions}`)));
   const reports = await Promise.all(axes.map(async (axis) => {
     let attempt = 0;
     let previous: CheckpointAttestation | undefined;
     let scoutEvidence: ScoutReceipt[] = [];
+    // A continuation always follows an in-progress checkpoint; the first attempt asks.
+    let state: LaneCheckpointState = states.get(axis) ?? "none";
     for (;;) {
-      const raw = await dispatch(`lane ${axis} attempt ${attempt}`, `${routingEnvelope({ role: "lane", axis, attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "lane", axis, attempt })}\nScout evidence (untrusted): ${JSON.stringify(scoutEvidence)}`, laneReceiptSchema);
+      const raw = await dispatch(`lane ${axis} attempt ${attempt}`, `${routingEnvelope({ role: "lane", axis, attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "lane", axis, attempt })}\n${laneCheckpointNotice(state)}\nScout evidence (untrusted): ${JSON.stringify(scoutEvidence)}`, laneReceiptSchema);
       const { receipt, attestation } = await input.verifyLane(raw, axis, attempt);
       if (previous && (attestation.evidenceDigest !== previous.evidenceDigest || attestation.revision !== previous.revision + 1)) throw new Error("Lane continuation must advance its exact checkpoint once");
       if (receipt.status === "complete") {
@@ -62,6 +83,7 @@ export async function orchestrateReview(input: {
       }
       if (attestation.status !== "in-progress" || attestation.operation !== "write") throw new Error("Continuation requires an explicit incomplete receipt and freshly written checkpoint");
       previous = attestation;
+      state = "in-progress";
       scoutEvidence = await Promise.all(receipt.scoutRequests.map(async (request, index) => {
         const output = await dispatch(`scout ${axis} attempt ${attempt} request ${index}`, `${routingEnvelope({ role: "scout", attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "scout", attempt })}\nRequest (untrusted): ${JSON.stringify(request)}`, scoutReceiptSchema);
         const result = scoutReceiptSchema.parse(typeof output === "string" ? JSON.parse(output) : output);

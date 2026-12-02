@@ -34,7 +34,7 @@ const coordinator = (stepIndex: number, reviewKind = "full") =>
 
 describe("review windows", () => {
   test("a lane's window closes at its probe step budget, and only a lane's", () => {
-    expect(lane(reviewLaneProbeSteps - 1)).toBeNull();
+    expect(lane(reviewLaneProbeSteps - 1)).toBe("lane-static");
     expect(lane(reviewLaneProbeSteps)).toBe("lane");
     expect(closedReviewWindow({
       channelKind: "subagent", reviewKind: undefined, childRole: "scout", stepIndex: 50,
@@ -54,14 +54,31 @@ describe("review windows", () => {
 
   test("every registered tool is either denied or allowed explicitly by each closed window", () => {
     expect(registeredTools).toContain("bash");
-    for (const window of ["lane", "coordinator"] as const) {
+    for (const window of ["lane-static", "lane", "coordinator"] as const) {
       const unclassified = registeredTools.filter((name) =>
         !finishingTools.has(name) && !ungatedTools.has(name) && reviewWindowDenial(window, name) === null &&
         // The coordinator still publishes; a lane still delegates nothing it could reach.
         !(window === "coordinator" && name === "publish_review") &&
-        !(window === "lane" && ["agent", "sleep", "workflow"].includes(name)));
+        // A static lane still pages evidence entries its bundle did not cover.
+        !(window === "lane-static" && name === "read_review_evidence") &&
+        !(window !== "coordinator" && ["agent", "sleep", "workflow"].includes(name)));
       expect([window, unclassified]).toEqual([window, []]);
     }
+  });
+
+  test("a lane has no shell, file or web tools from its first call, and keeps evidence paging and its checkpoint", () => {
+    expect(lane(0)).toBe("lane-static");
+    for (const name of ["bash", "read_file", "write_file", "edit_file", "glob", "grep", "web_fetch", "retrieve_review_memory", "verify_review_head", "publish_review"]) {
+      expect([name, reviewWindowDenial("lane-static", name)?.type]).toEqual([name, "denied"]);
+    }
+    for (const name of ["read_review_evidence", "review_lane_checkpoint"]) {
+      expect([name, reviewWindowDenial("lane-static", name)]).toEqual([name, null]);
+    }
+    // Scouts and revalidation children keep their tools; only lanes are static.
+    for (const childRole of ["scout", "revalidation", "warm"]) {
+      expect(closedReviewWindow({ channelKind: "subagent", reviewKind: undefined, childRole, stepIndex: 0 })).toBeNull();
+    }
+    expect(reviewWindowDenial("lane-static", "bash")?.reason).toContain("no shell, file or web tools");
   });
 
   test("a closed window denies inspection with the action the role must take", () => {
@@ -89,6 +106,9 @@ describe("review windows", () => {
     expect(agent.approval).toBe(reviewWindowApproval);
     await contextStorage.run(new ContextContainer(), async () => {
       expect(reviewWindowApproval({ toolName: "bash" })).toBeUndefined();
+      reviewWindowState.update(() => "lane-static");
+      expect(reviewWindowApproval({ toolName: "bash" })).toMatchObject({ type: "denied" });
+      expect(reviewWindowApproval({ toolName: "read_review_evidence" })).toBeUndefined();
       reviewWindowState.update(() => "lane");
       expect(reviewWindowApproval({ toolName: "bash" })).toMatchObject({ type: "denied" });
       expect(reviewWindowApproval({ toolName: "review_lane_checkpoint" })).toBeUndefined();

@@ -158,7 +158,7 @@ export interface LaneCheckpointSandbox {
 }
 
 const maxCheckpointBytes = 65_536;
-export const reviewExecutionRevision = "review-context-v3";
+export const reviewExecutionRevision = "review-context-v4";
 
 function validateCompletedReportAxis(
   axis: ReviewAxis,

@@ -107,12 +107,12 @@ export default defineEval({
     t.check(authored.reply, includes("AUTHORED-REVIEW-COMPLETE"));
     authored.noFailedCalls();
     const lanes = openedChildren(authored);
-    if (new Set(lanes).size !== 5) throw new Error(`Expected three lanes, one scout, and a fresh continuation: ${lanes.length}`);
+    if (new Set(lanes).size !== 6) throw new Error(`Expected a warm child, three lanes, one scout, and a fresh continuation: ${lanes.length}`);
 
     const repeated = await authored.session.send("KGR-EVAL-AUTHORED-REPEAT");
     t.check(repeated.reply, includes("AUTHORED-REPLAY-COMPLETE"));
     repeated.noFailedCalls();
-    if (new Set(openedChildren(repeated)).size !== 3) throw new Error("Same-root replay did not reuse complete checkpoints");
+    if (new Set(openedChildren(repeated)).size !== 4) throw new Error("Same-root replay did not reuse complete checkpoints");
 
     const guarded = await t.send("KGR-EVAL-ROOT-GUARD");
     t.check(guarded.reply, includes("ROOT-GUARD-COMPLETE"));
@@ -123,7 +123,7 @@ export default defineEval({
 
     const concurrent = await t.send("KGR-EVAL-CONCURRENT-ROOT");
     t.check(concurrent.reply, includes("CONCURRENT-GUARD-COMPLETE"));
-    if (new Set(openedChildren(concurrent)).size !== 5) throw new Error("Concurrent invocation admitted duplicate lanes");
+    if (new Set(openedChildren(concurrent)).size !== 6) throw new Error("Concurrent invocation admitted duplicate lanes");
 
     // After sixteen coordinator model calls, the window policy denies the
     // workflow call itself: nothing is dispatched and the turn goes on.

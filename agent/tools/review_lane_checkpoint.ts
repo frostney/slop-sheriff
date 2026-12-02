@@ -72,7 +72,7 @@ export const reviewLaneCheckpointInputSchema = z
 
 export default defineTool({
   description:
-    "Read or replace the compact schema-v3 checkpoint for one exact review axis. The application binds each checkpoint to the immutable evidence-ledger digest. A fresh lane continuation reads this first and reconciles it with the exact manifest. Write one checkpoint before returning complete or requesting a fresh continuation. Complete checkpoints preserve a strict typed terminal report; in-progress checkpoints preserve coverage, evidence-backed observations, remaining work, and limitations without raw tool history.",
+    "Read or replace the compact schema-v3 checkpoint for one exact review axis. The application binds each checkpoint to the immutable evidence-ledger digest. Read it only when the application says a checkpoint exists (a continuation, or a complete one to return). A fresh lane continuation reconciles it with the exact manifest. Write one complete checkpoint, as the first tool call of a first attempt, before returning complete or requesting a fresh continuation. Complete checkpoints preserve a strict typed terminal report; in-progress checkpoints preserve coverage, evidence-backed observations, remaining work, and limitations without raw tool history.",
   inputSchema: reviewLaneCheckpointInputSchema,
   async execute(input, ctx) {
     if (input.operation === "write") requireReviewLane(input.axis);

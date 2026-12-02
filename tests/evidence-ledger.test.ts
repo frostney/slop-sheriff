@@ -1,3 +1,4 @@
+import { writeFixtureLaneBundle } from "./lane-bundle-fixture";
 import { authenticatedEvidenceSandbox } from "../src/review/authenticated-evidence";
 import { createHash } from "node:crypto";
 import { describe, expect, spyOn, test } from "bun:test";
@@ -140,7 +141,7 @@ describe("exact-head evidence replay", () => {
   test("binds the root digest and artifact bytes to the complete review identity", async () => {
     const prepared = replay();
     const identity = {
-      executionRevision: "review-evidence-v3" as const,
+      executionRevision: "review-evidence-v4" as const,
       repositoryId: "R_test",
       repositoryDatabaseId,
       repository: "frostney/pascal-mcp-sdk",
@@ -164,6 +165,7 @@ describe("exact-head evidence replay", () => {
       commonWork: commonWorkFixture(identity),
       github: prepared.evidence,
       identity,
+      laneBundleDigest: "8".repeat(64),
       manifest: {
         schemaVersion: 1,
         baseSha: identity.baseSha,
@@ -225,7 +227,7 @@ describe("exact-head evidence replay", () => {
     const route = spyOn(reviewRouteState, "get").mockReturnValue({ role: "lane", axis: "engineering-quality", attempt: 0 });
     try {
     const identity = {
-      executionRevision: "review-evidence-v3" as const,
+      executionRevision: "review-evidence-v4" as const,
       repositoryId: "R_test",
       repositoryDatabaseId,
       repository: "frostney/pascal-mcp-sdk",
@@ -290,6 +292,7 @@ describe("exact-head evidence replay", () => {
       commonWork: commonWorkFixture(identity),
       github: github.evidence,
       identity,
+      laneBundleDigest: await writeFixtureLaneBundle(runtime, manifest),
       manifest,
       probes: [],
     });
@@ -384,7 +387,7 @@ describe("exact-head evidence replay", () => {
     await runtime.writeTextFile({ path: ledgerPath, content: JSON.stringify({ ...ledger, identity: { ...identity, executionRevision: "review-evidence-v2" } }) });
     await expect(prepareReviewEvidence(
       runtime as unknown as VercelSandboxSession, trusted, [], preparation,
-    )).rejects.toThrow("review-evidence-v3");
+    )).rejects.toThrow("review-evidence-v4");
     await runtime.writeTextFile({
       path: ledgerPath,
       content: JSON.stringify({ ...ledger, digest: "9".repeat(64) }),

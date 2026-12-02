@@ -3,7 +3,9 @@ import { orchestrateReview, reviewWorkflowInputSchema, type ReviewOrchestrationP
 import { claimReviewOrchestration, dispatchReviewChild } from "../../../../../agent/lib/review-dispatch";
 import { verifyReviewLaneReceipt } from "../../../../../agent/lib/review-workflow";
 import type { ReviewAxis } from "../../../../../src/review/axes";
-import { activeAxes, identity } from "../lib/orchestration";
+import { activeAxes, evidenceSandbox, identity } from "../lib/orchestration";
+import { readLaneCheckpoint } from "../../../../../src/review/lane-checkpoint";
+import type { LaneCheckpointState } from "../../../../../src/review/policy";
 
 export default defineWorkflowTool({
   description: "Exercise the production authored review protocol with synthetic authority.",
@@ -15,13 +17,18 @@ export default defineWorkflowTool({
     return await orchestrateReview({ plan,
       call: (dispatch) => dispatchReviewChild(ctx, dispatch),
       verifyLane: (raw, axis, attempt) => verifyLane(ctx, plan, raw, axis, attempt),
+      checkpointState: (axis) => checkpointState(ctx, axis),
     });
   },
   toModelOutput: toolOutput.json,
 });
 async function fixturePlan(ctx: WorkflowToolContext, context: string): Promise<ReviewOrchestrationPlan> {
   "use step";
-  return { ...identity, rootSessionId: ctx.session.id, activeAxes, commonPrefix: `KGR-EVAL-AUTHORED-CHILD ${context}` };
+  return { ...identity, rootSessionId: ctx.session.id, activeAxes, warmAxes: [activeAxes[0]!], commonPrefix: `KGR-EVAL-AUTHORED-CHILD ${context}` };
+}
+async function checkpointState(ctx: WorkflowToolContext, axis: ReviewAxis): Promise<LaneCheckpointState> {
+  "use step";
+  return (await readLaneCheckpoint(await evidenceSandbox(ctx), identity, axis))?.status ?? "none";
 }
 // Every child this call opens names the call as its parent, so the call id is
 // the invocation the lane attests to; axis and attempt tell dispatches apart.

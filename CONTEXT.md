@@ -46,6 +46,14 @@ or act as a general-purpose GitHub assistant.
   review identity. Its digest binds the patch bundle, capability inventory,
   exact-head Checks, artifact provenance, common probes, and each typed gap's
   owner and disposition. Every lane checkpoint records this digest.
+- **Shared lane bundle:** the one deterministic text, prepared with the
+  evidence ledger and bound to it by digest, that every child reads from its
+  system prompt: common evidence, the core packet's first entries, head text of
+  changed non-binary files, unchanged source one import hop away, unchanged tests
+  importing them, and the omitted paths. The entries it delivers are a lane's
+  attempt-zero progress.
+- **Warm child:** a child with the `warm` route that writes the shared prompt
+  prefix into the model's cache and generates nothing, so lanes read it.
 - **Lane checkpoint:** a compact schema-v3 review-axis work packet containing
   coverage, reproduced observations, remaining work, and limitations. A
   complete checkpoint replaces those continuation fields with a strict typed

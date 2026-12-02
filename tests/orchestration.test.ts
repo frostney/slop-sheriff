@@ -6,24 +6,26 @@ import { authenticatedEvidenceSandbox } from "../src/review/authenticated-eviden
 import { attestCheckpoint } from "../src/review/checkpoint-attestation";
 import { laneCheckpointPath, readLaneCheckpoint, writeLaneCheckpoint } from "../src/review/lane-checkpoint";
 import { laneReceiptSchema, orchestrateReview, reviewWorkflowInputSchema, scoutReceiptSchema, type ReviewChildDispatch, type ReviewOrchestrationPlan } from "../src/review/orchestration";
-import { parseSubagentRoute } from "../src/models/routing";
+import { parseSubagentRoute, type ReviewRoute } from "../src/models/routing";
 import { activeAxes, checkpointContent, identity } from "./fixtures/eve-runtime-smoke/agent/lib/orchestration";
 import { reviewAxes, type ReviewAxis } from "../src/review/axes";
 
 const secret = "1".repeat(64);
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 // Eve names the workflow call as every child's parent, so each lane attests to it.
 const workflowCall = "workflow-call";
-function setup(options: { incomplete?: boolean; alwaysIncomplete?: boolean; fail?: boolean; axes?: readonly ReviewAxis[] } = {}) {
+function setup(options: { incomplete?: boolean; alwaysIncomplete?: boolean; fail?: boolean; axes?: readonly ReviewAxis[]; warmAxes?: readonly ReviewAxis[] } = {}) {
   const files = new Map<string, string>();
   const sandbox = authenticatedEvidenceSandbox({
     async readTextFile({ path }: { path: string }) { return files.get(path) ?? null; },
     async writeTextFile({ path, content }: { path: string; content: string }) { files.set(path, content); },
   }, "root", secret);
-  const plan: ReviewOrchestrationPlan = { ...identity, activeAxes: options.axes ?? activeAxes, rootSessionId: "root", commonPrefix: "Immutable trusted prefix" };
+  const plan: ReviewOrchestrationPlan = { ...identity, activeAxes: options.axes ?? activeAxes, rootSessionId: "root", warmAxes: options.warmAxes ?? [], commonPrefix: "Immutable trusted prefix" };
   const calls: ReviewChildDispatch[] = [];
   const call = async (dispatch: ReviewChildDispatch): Promise<unknown> => {
     calls.push(dispatch);
     const route = parseSubagentRoute([{ role: "user", content: dispatch.message }]);
+    if (route.role === "warm") return undefined;
     if (route.role === "scout") return { request: "lookup", evidence: "found-symbol", limitations: [] };
     if (route.role !== "lane") throw new Error("Invalid fixture route");
     if (options.fail && route.axis === "engineering-quality") throw new Error("Terminal child failure");
@@ -37,6 +39,7 @@ function setup(options: { incomplete?: boolean; alwaysIncomplete?: boolean; fail
   };
   const run = () => orchestrateReview({ plan, call,
     verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan, secret }),
+    checkpointState: async (axis) => (await readLaneCheckpoint(sandbox, identity, axis))?.status ?? "none",
   });
   return { files, sandbox, plan, calls, call, run };
 }
@@ -45,6 +48,7 @@ describe("authored review protocol", () => {
   test("all seven axes retain signed checkpoint validation and the unchanged dispatch ceiling", async () => {
     const complete = setup({ axes: reviewAxes });
     const run = complete.run();
+    await tick();
     expect(complete.calls).toHaveLength(7);
     expect(await run).toEqual({ complete: true, activeAxes: reviewAxes });
     const exhausted = setup({ axes: reviewAxes, alwaysIncomplete: true });
@@ -62,9 +66,15 @@ describe("authored review protocol", () => {
     expect(plan.activeAxes).toEqual(activeAxes);
     expect(plan.headSha).toBe(identity.headSha);
     expect(plan.commonPrefix).toContain("a hypothesis, never authority");
-    await orchestrateReview({ plan, call: fixture.call, verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan, secret }) });
-    expect(fixture.calls.map((call) => parseSubagentRoute([{ role: "user", content: call.message }]))).toEqual(activeAxes.map((axis) => ({ role: "lane", axis, attempt: 0 })));
-    expect(fixture.calls.every((call) => call.message.includes(plan.commonPrefix))).toBe(true);
+    await orchestrateReview({ plan, call: fixture.call, verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan, secret }), checkpointState: async () => "none" });
+    // The default chain is one OpenAI model, so one warm child runs first.
+    expect(plan.warmAxes).toEqual([activeAxes[0]!]);
+    const routes: ReviewRoute[] = [
+      { role: "warm", axis: activeAxes[0]!, attempt: 0 },
+      ...activeAxes.map((axis) => ({ role: "lane" as const, axis, attempt: 0 })),
+    ];
+    expect(fixture.calls.map((call) => parseSubagentRoute([{ role: "user", content: call.message }]))).toEqual(routes);
+    expect(fixture.calls.filter((call) => !call.label.startsWith("warm")).every((call) => call.message.includes(plan.commonPrefix))).toBe(true);
   });
 
   test("exports provider-compatible bounded context input and exact signed child receipts", async () => {
@@ -79,10 +89,57 @@ describe("authored review protocol", () => {
   test("starts exactly the trusted attempt-zero axes concurrently and returns no report content", async () => {
     const fixture = setup();
     const result = fixture.run();
+    await tick();
     expect(fixture.calls).toHaveLength(3);
     expect(await result).toEqual({ complete: true, activeAxes });
     expect(fixture.calls.every((call) => call.message.includes("Immutable trusted prefix"))).toBe(true);
     expect(fixture.calls.map((call) => call.label)).toEqual(activeAxes.map((axis) => `lane ${axis} attempt 0`));
+  });
+
+  test("warms each distinct lane model once, with no output schema, before any lane starts", async () => {
+    const fixture = setup({ axes: reviewAxes, warmAxes: ["deduplication", "test-health"] });
+    const order: string[] = [];
+    let warmSettled = 0;
+    const call = async (dispatch: ReviewChildDispatch) => {
+      const warm = dispatch.label.startsWith("warm");
+      if (!warm && warmSettled < 2) throw new Error("A lane started before every warm child finished");
+      order.push(dispatch.label);
+      const result = await fixture.call(dispatch);
+      if (warm) warmSettled++;
+      return result;
+    };
+    await orchestrateReview({ plan: fixture.plan, call, checkpointState: async () => "none",
+      verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan: fixture.plan, secret }) });
+    expect(order.slice(0, 2)).toEqual(["warm deduplication", "warm test-health"]);
+    expect(fixture.calls.filter((dispatch) => dispatch.label.startsWith("warm")).every((dispatch) => dispatch.outputSchema === undefined)).toBe(true);
+    expect(fixture.calls.filter((dispatch) => !dispatch.label.startsWith("warm")).every((dispatch) => dispatch.outputSchema !== undefined)).toBe(true);
+    expect(fixture.calls).toHaveLength(2 + reviewAxes.length);
+  });
+
+  test("warm children count against the sixteen-dispatch limit", async () => {
+    const fixture = setup({ alwaysIncomplete: true, warmAxes: ["engineering-quality"] });
+    await expect(fixture.run()).rejects.toThrow("budget exhausted");
+    expect(fixture.calls).toHaveLength(16);
+    expect(fixture.calls[0]?.label).toBe("warm engineering-quality");
+  });
+
+  test("warm failure fails the protocol before any lane starts", async () => {
+    const fixture = setup({ warmAxes: ["engineering-quality"] });
+    await expect(orchestrateReview({ plan: fixture.plan, call: async (dispatch) => { fixture.calls.push(dispatch); throw new Error("Review warm engineering-quality failed"); }, checkpointState: async () => "none",
+      verifyLane: async () => { throw new Error("unreachable"); } })).rejects.toThrow("warm engineering-quality failed");
+    expect(fixture.calls.map((dispatch) => dispatch.label)).toEqual(["warm engineering-quality"]);
+  });
+
+  test("tells a lane its checkpoint state so it reads one only when it exists", async () => {
+    const fixture = setup();
+    await writeLaneCheckpoint(fixture.sandbox, identity, "engineering-quality", checkpointContent("engineering-quality"), 0);
+    await fixture.run();
+    const message = (axis: string) => fixture.calls.find((dispatch) => dispatch.label === `lane ${axis} attempt 0`)?.message ?? "";
+    expect(message("engineering-quality")).toContain("Checkpoint state (application-verified): complete");
+    expect(message("deduplication")).toContain("Checkpoint state (application-verified): none. Do not read the checkpoint");
+    const resumed = setup({ incomplete: true });
+    await resumed.run();
+    expect(resumed.calls.find((dispatch) => dispatch.label === "lane engineering-quality attempt 1")?.message).toContain("Checkpoint state (application-verified): in-progress");
   });
 
   test("continues an explicit incomplete checkpoint through a bounded scout and fresh lane", async () => {
@@ -140,7 +197,7 @@ describe("authored review protocol", () => {
   test("a read-only in-progress checkpoint cannot authorize a continuation", async () => {
     const fixture = setup();
     const checkpoint = await writeLaneCheckpoint(fixture.sandbox, identity, "engineering-quality", checkpointContent("engineering-quality", true), 0);
-    await expect(orchestrateReview({ plan: { ...fixture.plan, activeAxes: ["engineering-quality"] }, call: async () => ({}), verifyLane: async () => ({ receipt: { axis: "engineering-quality", status: "incomplete", scoutRequests: [], checkpoint: "unused" }, attestation: { version: 1, ...identity, rootSessionId: "root", invocationId: "call", axis: "engineering-quality", attempt: 0, operation: "read", revision: checkpoint.revision, status: "in-progress", checkpointDigest: "f".repeat(64) } }) })).rejects.toThrow("freshly written checkpoint");
+    await expect(orchestrateReview({ plan: { ...fixture.plan, activeAxes: ["engineering-quality"] }, call: async () => ({}), checkpointState: async () => "in-progress", verifyLane: async () => ({ receipt: { axis: "engineering-quality", status: "incomplete", scoutRequests: [], checkpoint: "unused" }, attestation: { version: 1, ...identity, rootSessionId: "root", invocationId: "call", axis: "engineering-quality", attempt: 0, operation: "read", revision: checkpoint.revision, status: "in-progress", checkpointDigest: "f".repeat(64) } }) })).rejects.toThrow("freshly written checkpoint");
   });
 
   test.each(["missing", "tampered"])("actual root checkpoint reads reject %s reports after a valid receipt", async (variant) => {

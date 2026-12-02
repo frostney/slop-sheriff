@@ -16,6 +16,7 @@ import {
   assembleReviewEvidenceLedger,
   prepareCommonProbe,
   readReviewEvidenceLedger,
+  reviewEvidenceGaps,
   reviewEvidenceLedgerPath,
   validatePreparedArtifactArchives,
   validateReviewEvidenceLedgerComponents,
@@ -35,6 +36,7 @@ import {
   writeIncludedReviewEvidence,
   writeReviewEvidenceManifest,
 } from "./evidence-bundle";
+import { buildLaneBundle, readLaneBundle, writeLaneBundle } from "./lane-bundle";
 import type { PreparedGitHubEvidence } from "./github-evidence";
 import {
   commonHistorySchema,
@@ -184,6 +186,7 @@ async function preparedLedger(
     manifest,
   });
   await validatePreparedArtifactArchives(sandbox, ledger);
+  await readLaneBundle(sandbox, ledger);
   return ledger;
 }
 
@@ -209,7 +212,7 @@ export async function prepareReviewEvidence(
   }
   const files = reviewFileScopeSchema.parse(inputFiles);
   const identity: ReviewEvidenceLedgerIdentity = {
-    executionRevision: "review-evidence-v3",
+    executionRevision: "review-evidence-v4",
     repositoryId: trusted.repositoryId,
     repositoryDatabaseId: trusted.repositoryDatabaseId,
     repository: trusted.repository,
@@ -408,11 +411,24 @@ export async function prepareReviewEvidence(
     history: preparedHistory.history,
     memory: preparedMemory.memory,
   });
+  // The core lane packet's common evidence, which the shared bundle carries.
+  const bundle = await buildLaneBundle(sandbox, {
+    manifest,
+    common: {
+      commonWork,
+      github: preparedGitHub.evidence,
+      probes,
+      gaps: reviewEvidenceGaps(preparedGitHub.evidence, probes),
+      capabilityPreflight: capabilities.preflight,
+    },
+  });
+  await writeLaneBundle(sandbox, trusted.patchFingerprint, bundle.file);
   const ledger = assembleReviewEvidenceLedger({
     capabilities: capabilities.preflight,
     commonWork,
     github: preparedGitHub.evidence,
     identity,
+    laneBundleDigest: bundle.digest,
     manifest,
     probes,
   });
@@ -423,6 +439,9 @@ export async function prepareReviewEvidence(
       digest: ledger.digest,
       commonWorkIds: ledger.commonWork.records.map((record) => record.id),
       gaps: ledger.gaps.map((gap) => gap.id),
+      laneBundleDigest: bundle.digest,
+      laneBundleOmitted: bundle.omitted,
+      laneBundleReviewedEntries: bundle.file.coverage.completedEntries.length,
     }),
   );
   return ledger;

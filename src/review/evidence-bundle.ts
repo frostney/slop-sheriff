@@ -149,6 +149,34 @@ export type ReviewEvidenceProgress = z.infer<
   typeof reviewEvidenceProgressSchema
 >;
 
+/**
+ * The shared lane bundle as stored in the sandbox: the text every lane reads
+ * from its system prompt, and the manifest entries it delivers. The ledger
+ * binds `laneBundleDigest(file)`.
+ */
+export const laneBundleFileSchema = z.object({
+  schemaVersion: z.literal(1),
+  coverage: reviewEvidenceProgressSchema,
+  text: z.string().min(1),
+});
+export type LaneBundleFile = z.infer<typeof laneBundleFileSchema>;
+
+export function laneBundleDigest(file: LaneBundleFile): string {
+  return createHash("sha256").update(JSON.stringify(laneBundleFileSchema.parse(file))).digest("hex");
+}
+
+export function laneBundlePath(patchFingerprint: string): string {
+  return `${reviewEvidenceDirectory(patchFingerprint)}/lane-bundle.json`;
+}
+
+export async function readLaneBundleFile(
+  sandbox: Pick<ReviewEvidenceSandbox, "readTextFile">,
+  patchFingerprint: string,
+): Promise<LaneBundleFile | null> {
+  const source = await sandbox.readTextFile({ path: laneBundlePath(patchFingerprint) });
+  return source === null ? null : laneBundleFileSchema.parse(JSON.parse(source));
+}
+
 export function reviewEvidenceDirectory(patchFingerprint: string): string {
   return `/tmp/known-good-review/evidence/${fingerprintSchema.parse(patchFingerprint)}`;
 }
@@ -334,6 +362,29 @@ export async function readReviewEvidencePatch(
   };
 }
 
+/**
+ * What a lane has been delivered before it reads any packet: the entries its
+ * system prompt's bundle covers, which the application knows. Without a
+ * prepared bundle, nothing.
+ */
+async function initialReviewEvidenceProgress(
+  sandbox: ReviewEvidenceSandbox,
+  manifest: ReviewEvidenceManifest,
+): Promise<ReviewEvidenceProgress> {
+  const bundle = await readLaneBundleFile(sandbox, manifest.patchFingerprint);
+  if (bundle) {
+    validateReviewEvidenceProgress(bundle.coverage, manifest);
+    return bundle.coverage;
+  }
+  return {
+    cursor:
+      manifest.entries.length === 0
+        ? null
+        : { entryIndex: 0, characterOffset: 0 },
+    completedEntries: [],
+  };
+}
+
 export async function readReviewEvidenceProgress(
   sandbox: ReviewEvidenceSandbox,
   manifest: ReviewEvidenceManifest,
@@ -342,15 +393,7 @@ export async function readReviewEvidenceProgress(
   const source = await sandbox.readTextFile({
     path: reviewEvidenceProgressPath(manifest.patchFingerprint, axis),
   });
-  if (source === null) {
-    return {
-      cursor:
-        manifest.entries.length === 0
-          ? null
-          : { entryIndex: 0, characterOffset: 0 },
-      completedEntries: [],
-    };
-  }
+  if (source === null) return initialReviewEvidenceProgress(sandbox, manifest);
   const progress = reviewEvidenceProgressSchema.parse(JSON.parse(source));
   validateReviewEvidenceProgress(progress, manifest);
   return progress;
@@ -504,6 +547,21 @@ async function buildReviewEvidencePacket(
   });
 }
 
+/**
+ * The core lane packet from the start of the manifest, which the shared lane
+ * bundle carries: every included patch the packet budget holds, in order.
+ */
+export async function buildCoreReviewEvidencePacket(
+  sandbox: ReviewEvidenceSandbox,
+  manifest: ReviewEvidenceManifest,
+) {
+  const start: ReviewEvidenceProgress = {
+    cursor: manifest.entries.length === 0 ? null : { entryIndex: 0, characterOffset: 0 },
+    completedEntries: [],
+  };
+  return buildReviewEvidencePacket(sandbox, manifest, start, "engineering-quality");
+}
+
 export async function readNextReviewEvidencePacket(
   sandbox: ReviewEvidenceSandbox,
   manifest: ReviewEvidenceManifest,
@@ -559,9 +617,8 @@ export async function readNextReviewEvidencePacket(
   }
 
   const before = await readReviewEvidenceProgress(sandbox, manifest, axis);
-  if (session || (revision === 0 && (
-    before.completedEntries.length > 0 || (before.cursor?.characterOffset ?? 0) > 0
-  ))) {
+  if (session || (revision === 0 &&
+    JSON.stringify(before) !== JSON.stringify(await initialReviewEvidenceProgress(sandbox, manifest)))) {
     throw new Error("Review evidence progress is missing its checkpoint-bound receipt");
   }
   const packet = await buildReviewEvidencePacket(sandbox, manifest, before, axis);

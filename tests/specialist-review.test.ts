@@ -155,11 +155,13 @@ test("role-specific policies retain review authority without handing lanes coord
   }
   expect(coordinator).toContain("Call workflow once");
   for (const policy of [child, spec, writing, health]) expect(policy).not.toContain("Call workflow once");
-  expect(spec).toContain("Source, unit tests, mocks, snapshots and patches cannot establish behavioral success");
+  expect(spec).toContain("source, tests, mocks, snapshots and patches cannot establish behavioral success");
+  expect(spec).toContain("Judge a test by what it asserts, never by its name or comments");
+  expect(health).toContain("Judge each test by its assertions, never by its name or comments");
   expect(spec).toContain("absent/conflicting specification is unverified");
   expect(writing).toContain("Do not claim AI authorship");
   expect(writing).toContain("exact economical rewrite");
-  expect(health).toContain("Freeze these expectations before running the candidate");
+  expect(health).toContain("Freeze these expectations before judging the tests against the implementation");
   expect(health).toContain("tolerate behavior-preserving refactors");
   expect(health).toContain("Never derive expected values from the implementation");
   expect(health).toContain("Do not infer when or by whom tests were written");

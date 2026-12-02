@@ -29,7 +29,7 @@ export const commonEvidenceProbeSchema = z.object({
 export type CommonEvidenceProbe = z.infer<typeof commonEvidenceProbeSchema>;
 
 export const reviewEvidenceLedgerIdentitySchema = z.object({
-  executionRevision: z.literal("review-evidence-v3"),
+  executionRevision: z.literal("review-evidence-v4"),
   repositoryId: z.string().min(1),
   repositoryDatabaseId: z.number().int().positive(),
   repository: z.string().regex(/^[^/]+\/[^/]+$/),
@@ -45,7 +45,7 @@ export type ReviewEvidenceLedgerIdentity = z.infer<
 >;
 
 const reviewEvidenceLedgerPayloadSchema = z.object({
-  schemaVersion: z.literal(2),
+  schemaVersion: z.literal(3),
   identity: reviewEvidenceLedgerIdentitySchema,
   components: z.object({
     patchManifestDigest: fingerprintSchema,
@@ -53,6 +53,7 @@ const reviewEvidenceLedgerPayloadSchema = z.object({
     githubDigest: fingerprintSchema,
     probesDigest: fingerprintSchema,
     commonWorkDigest: fingerprintSchema,
+    laneBundleDigest: fingerprintSchema,
   }),
   github: exactHeadGitHubEvidenceSchema,
   probes: z.array(commonEvidenceProbeSchema),
@@ -115,11 +116,33 @@ export function prepareCommonProbe(input: {
   });
 }
 
+/** The typed gaps a ledger carries: the GitHub evidence's and each failed common probe's. */
+export function reviewEvidenceGaps(
+  github: Pick<ExactHeadGitHubEvidence, "gaps">,
+  probes: readonly CommonEvidenceProbe[],
+) {
+  const probeGaps = probes
+    .filter((probe) => probe.outcome === "failed")
+    .map((probe) =>
+      evidenceGapSchema.parse({
+        id: `${probe.id}-failed`,
+        source: "probe",
+        owner: "repository",
+        disposition: "check-remedy",
+        summary: `Common probe ${probe.id} failed for the exact review head.`,
+        remedy: `Run and resolve ${probe.command} in the repository.`,
+      }),
+    );
+  return [...github.gaps, ...probeGaps];
+}
+
 export function assembleReviewEvidenceLedger(input: {
   readonly capabilities: CapabilityPreflight;
   readonly commonWork: CommonReviewWork;
   readonly github: ExactHeadGitHubEvidence;
   readonly identity: ReviewEvidenceLedgerIdentity;
+  /** Digest of the prepared shared lane bundle (`laneBundleDigest`). */
+  readonly laneBundleDigest: string;
   readonly manifest: ReviewEvidenceManifest;
   readonly probes: readonly CommonEvidenceProbe[];
 }): ReviewEvidenceLedger {
@@ -139,21 +162,9 @@ export function assembleReviewEvidenceLedger(input: {
   }
   const probes = z.array(commonEvidenceProbeSchema).parse(input.probes);
   const commonWork = commonReviewWorkSchema.parse(input.commonWork);
-  const probeGaps = probes
-    .filter((probe) => probe.outcome === "failed")
-    .map((probe) =>
-      evidenceGapSchema.parse({
-        id: `${probe.id}-failed`,
-        source: "probe",
-        owner: "repository",
-        disposition: "check-remedy",
-        summary: `Common probe ${probe.id} failed for the exact review head.`,
-        remedy: `Run and resolve ${probe.command} in the repository.`,
-      }),
-    );
-  const gaps = [...input.github.gaps, ...probeGaps];
+  const gaps = reviewEvidenceGaps(input.github, probes);
   const payload = reviewEvidenceLedgerPayloadSchema.parse({
-    schemaVersion: 2,
+    schemaVersion: 3,
     identity,
     components: {
       patchManifestDigest: digestJson(manifest),
@@ -161,6 +172,7 @@ export function assembleReviewEvidenceLedger(input: {
       githubDigest: input.github.digest,
       probesDigest: digestJson(probes),
       commonWorkDigest: digestCommonWorkValue(commonWork),
+      laneBundleDigest: fingerprintSchema.parse(input.laneBundleDigest),
     },
     github: input.github,
     probes,

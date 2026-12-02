@@ -26,6 +26,9 @@ const eveAgentCallerPrefix = [
 export type ReviewRoute =
   | { readonly role: "coordinator"; readonly attempt: number }
   | { readonly role: "lane"; readonly axis: ReviewAxis; readonly attempt: number }
+  // Writes the shared lane prefix into the model's prompt cache and generates
+  // nothing. `axis` names the lane whose model it warms.
+  | { readonly role: "warm"; readonly axis: ReviewAxis; readonly attempt: number }
   | { readonly role: "revalidation"; readonly attempt: number }
   | { readonly role: "scout"; readonly attempt: number };
 
@@ -80,14 +83,14 @@ export function parseSubagentRoute(messages: readonly ModelMessage[]): ReviewRou
   if (role === "revalidation" || role === "scout") {
     return { role, attempt };
   }
-  if (role === "lane" && "axis" in parsed && typeof parsed.axis === "string") {
+  if ((role === "lane" || role === "warm") && "axis" in parsed && typeof parsed.axis === "string") {
     if (!isReviewAxis(parsed.axis)) {
       throw new Error(`Unknown review axis ${JSON.stringify(parsed.axis)}`);
     }
     return { role, axis: parsed.axis, attempt };
   }
   throw new Error(
-    "Review subagent routing role must be lane, revalidation, or scout",
+    "Review subagent routing role must be lane, warm, revalidation, or scout",
   );
 }
 
@@ -95,7 +98,7 @@ export function chainForRoute(
   config: ReviewConfig,
   route: ReviewRoute,
 ): ModelChain {
-  if (route.role === "lane") {
+  if (route.role === "lane" || route.role === "warm") {
     return modelsForAxis(config, route.axis);
   }
   if (route.role === "scout") {
@@ -105,6 +108,24 @@ export function chainForRoute(
     return config.agents.models;
   }
   return config.model;
+}
+
+/**
+ * One axis for each distinct primary model the lanes will call, in lane order,
+ * limited to models that can prewarm their prompt cache. Warming that axis's
+ * route writes the prefix every lane on that model shares.
+ */
+export function warmAxesForLanes(
+  config: ReviewConfig,
+  axes: readonly ReviewAxis[],
+): ReviewAxis[] {
+  const warmed = new Set<string>();
+  return axes.filter((axis) => {
+    const model = chainForRoute(config, { role: "warm", axis, attempt: 0 })[0];
+    if (!model?.startsWith("openai/") || warmed.has(model)) return false;
+    warmed.add(model);
+    return true;
+  });
 }
 
 export function selectRoutedModel(input: {
@@ -122,9 +143,9 @@ export function selectRoutedModel(input: {
         readonly caching: "auto";
         readonly models?: readonly string[];
       };
-      readonly openai?: {
-        readonly reasoningEffort: "xhigh";
-      };
+      readonly openai?:
+        | { readonly reasoningEffort: "xhigh" }
+        | { readonly promptCacheOptions: { readonly prewarm: true } };
     };
   };
 } {
@@ -148,6 +169,9 @@ export function selectRoutedModel(input: {
   };
   const specialistOpenAi =
     route.role === "scout" && model.startsWith("openai/");
+  // OpenAI writes the prompt prefix and generates nothing. It matches the same
+  // model and reasoning setting as the lanes, so only the prewarm flag differs.
+  const prewarm = route.role === "warm" && model.startsWith("openai/");
   return {
     model,
     modelOptions: {
@@ -156,6 +180,7 @@ export function selectRoutedModel(input: {
         ...(specialistOpenAi
           ? { openai: { reasoningEffort: "xhigh" } }
           : {}),
+        ...(prewarm ? { openai: { promptCacheOptions: { prewarm: true } } } : {}),
       },
     },
   };

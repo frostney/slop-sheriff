@@ -5,6 +5,7 @@ import {
   type ReviewEvidenceManifest,
 } from "./evidence-bundle";
 import type { ReviewAxis } from "./axes";
+import { readLaneBundle } from "./lane-bundle";
 import { readLaneCheckpoint, validateLaneCheckpointCoverage } from "./lane-checkpoint";
 import {
   readReviewEvidenceLedger,
@@ -31,6 +32,8 @@ export async function readLaneReviewEvidencePacket(
     manifest,
   });
   await validatePreparedArtifactArchives(sandbox, ledger);
+  // Paging continues from the entries this bundle delivered.
+  await readLaneBundle(sandbox, ledger);
   const checkpoint = await readLaneCheckpoint(
     sandbox,
     {

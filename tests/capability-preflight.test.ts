@@ -1,3 +1,4 @@
+import { writeFixtureLaneBundle } from "./lane-bundle-fixture";
 import { describe, expect, test } from "bun:test";
 import {
   capabilityCommandNames,
@@ -20,7 +21,7 @@ const identity = {
 };
 
 const ledgerIdentity = {
-  executionRevision: "review-evidence-v3" as const,
+  executionRevision: "review-evidence-v4" as const,
   repositoryId: "R_test",
   repositoryDatabaseId: 41,
   repository: "frostney/pascal-mcp-sdk",
@@ -90,6 +91,7 @@ async function prepareLaneEvidence(observed: ReturnType<typeof sandbox>) {
       commonWork: commonWorkFixture(ledgerIdentity),
       github: github.evidence,
       identity: ledgerIdentity,
+      laneBundleDigest: await writeFixtureLaneBundle(observed.runtime, manifest),
       manifest,
       probes: [],
     }),
