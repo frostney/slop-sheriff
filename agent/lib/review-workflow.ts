@@ -59,5 +59,5 @@ export async function specialistFirstAttemptContext(ctx: SandboxContext, axis: R
   const identity = await currentLaneCheckpointIdentity(ctx.session.auth.current, sandbox);
   const manifest = await readReviewEvidenceManifest(sandbox, identity);
   const bundle = await readLaneBundle(sandbox, await readReviewEvidenceLedger(sandbox, currentReviewEvidenceIdentity(ctx.session.auth.current)));
-  return specialistEntryObligations(axis, manifest.entries, bundle.coverage.completedEntries);
+  return specialistEntryObligations(axis, manifest.entries, bundle.coverage.completedEntries, bundle.omitted);
 }

@@ -6,6 +6,7 @@ import {
   type ModelChain,
   type ReviewConfig,
 } from "../config/review-config";
+import type { LaneCheckpointState } from "../review/policy";
 import { isReviewAxis, type ReviewAxis } from "../review/axes";
 
 export const routingAttribute = "known_good_review_config";
@@ -25,10 +26,12 @@ const eveAgentCallerPrefix = [
 
 export type ReviewRoute =
   | { readonly role: "coordinator"; readonly attempt: number }
-  | { readonly role: "lane"; readonly axis: ReviewAxis; readonly attempt: number }
-  // Sends the shared lane prefix to a lane's model with a one-word task, so the
-  // lanes that follow read it from the prompt cache. `axis` names the lane whose
-  // model it warms.
+  // `checkpoint` is the lane's checkpoint state as the application found it. Only
+  // this anchored envelope carries it; no text elsewhere in the message does.
+  | { readonly role: "lane"; readonly axis: ReviewAxis; readonly attempt: number; readonly checkpoint?: LaneCheckpointState }
+  // Sends the shared lane prefix to a lane's model and returns the minimal
+  // receipt its task names, so the lanes that follow read it from the prompt
+  // cache. `axis` names the lane whose model it warms.
   | { readonly role: "warm"; readonly axis: ReviewAxis; readonly attempt: number }
   | { readonly role: "revalidation"; readonly attempt: number }
   | { readonly role: "scout"; readonly attempt: number };
@@ -91,7 +94,13 @@ export function parseSubagentRoute(messages: readonly ModelMessage[]): ReviewRou
     if (!isReviewAxis(parsed.axis)) {
       throw new Error(`Unknown review axis ${JSON.stringify(parsed.axis)}`);
     }
-    return { role, axis: parsed.axis, attempt };
+    if (role === "warm") return { role, axis: parsed.axis, attempt };
+    const checkpoint = "checkpoint" in parsed ? parsed.checkpoint : undefined;
+    if (checkpoint === undefined) return { role, axis: parsed.axis, attempt };
+    if (checkpoint !== "none" && checkpoint !== "in-progress" && checkpoint !== "complete") {
+      throw new Error("Review subagent routing checkpoint state is invalid");
+    }
+    return { role, axis: parsed.axis, attempt, checkpoint };
   }
   throw new Error(
     "Review subagent routing role must be lane, warm, revalidation, or scout",

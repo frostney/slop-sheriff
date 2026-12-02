@@ -157,6 +157,8 @@ export type ReviewEvidenceProgress = z.infer<
 export const laneBundleFileSchema = z.object({
   schemaVersion: z.literal(1),
   coverage: reviewEvidenceProgressSchema,
+  /** Files whose head text the bundle does not hold, with the reason. */
+  omitted: z.array(z.object({ path: z.string(), reason: z.string() })).default([]),
   text: z.string().min(1),
 });
 export type LaneBundleFile = z.infer<typeof laneBundleFileSchema>;

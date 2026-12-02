@@ -176,16 +176,18 @@ a lane not to use search or load skills. It thinks the
 review through, writes one checkpoint as its first tool call (complete, or
 in-progress when the bundle did not cover every entry), and returns the
 receipt. A specialist lane's first message also carries the obligations of the
-entries its bundle delivers. Every candidate is `staticOnly`, specialist checks that
-need execution are `unverified`, and churn comes from the prepared history with
+entries its bundle delivers. The policy asks for every candidate to be `staticOnly` and for specialist
+checks that need execution to be `unverified` (code does not enforce either), and churn comes from the prepared history with
 any file-level fallback disclosed. When the bundle did not cover every entry,
 the lane writes an in-progress checkpoint and a fresh continuation pages the
 rest. A lane asks for a scout only when a finding depends on a file the bundle
 lacks. Test lanes judge a test by its assertions, never by its name or
 comments.
 
-Before dispatching an attempt, the workflow reads each axis's checkpoint state
-and tells the lane in its delegation. A lane reads its checkpoint only when one
+Before dispatching a lane's first attempt, the workflow reads that axis's
+checkpoint state and records it in the lane's routing envelope (the only place
+the application reads it from); a continuation always follows an in-progress
+checkpoint. The delegation also tells the lane. A lane reads its checkpoint only when one
 exists (complete, to return its attestation, or in progress, to continue), so
 completed work is not repeated and no call is wasted otherwise.
 

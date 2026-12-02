@@ -223,7 +223,7 @@ export async function buildLaneBundle(
   while (render(listed).length > room && listed.length > 0) listed = listed.slice(0, Math.floor(listed.length / 2));
   const text = [...head, `<omitted-files>${render(listed)}</omitted-files>`, tail].join("\n");
   if (text.length > laneBundleCharacters) throw new Error("The lane bundle exceeds its character budget");
-  const file: LaneBundleFile = { schemaVersion: 1, coverage, text };
+  const file: LaneBundleFile = { schemaVersion: 1, coverage, omitted: sorted, text };
   return { file, digest: laneBundleDigest(file), omitted };
 }
 

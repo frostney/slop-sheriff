@@ -54,8 +54,8 @@ or act as a general-purpose GitHub assistant.
   importing them, and the omitted paths. The entries it delivers are a lane's
   attempt-zero progress.
 - **Warm child:** a best-effort child with the `warm` route that sends the lanes'
-  shared prompt prefix to a lane model with a one-word task, so the lanes that
-  follow read it from the prompt cache.
+  shared prompt prefix to a lane model and returns the minimal receipt its task
+  names, so the lanes that follow read it from the prompt cache.
 - **Lane checkpoint:** a compact schema-v3 review-axis work packet containing
   coverage, reproduced observations, remaining work, and limitations. A
   complete checkpoint replaces those continuation fields with a strict typed

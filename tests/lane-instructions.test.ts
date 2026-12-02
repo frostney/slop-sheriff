@@ -43,7 +43,7 @@ async function prepared() {
   ];
   const manifest = reviewEvidenceManifestSchema.parse({ schemaVersion: 1, baseSha: identity.baseSha, headSha, patchFingerprint: identity.patchFingerprint, entries });
   await writeReviewEvidenceManifest(sandbox, manifest);
-  const file: LaneBundleFile = { schemaVersion: 1, coverage: { cursor: null, completedEntries: [0, 1] }, text: bundleText };
+  const file: LaneBundleFile = { schemaVersion: 1, coverage: { cursor: null, completedEntries: [0, 1] }, omitted: [{ path: "tests/a.test.ts", reason: "context-budget" }], text: bundleText };
   await sandbox.writeTextFile({ path: laneBundlePath(identity.patchFingerprint), content: `${JSON.stringify(file)}\n` });
   const github = prepareExactHeadGitHubEvidence({ artifactsByRun: new Map(), checkRuns: [], headSha, observedAt: "2026-12-02T00:00:00.000Z", repositoryDatabaseId: 7, workflowRuns: [] });
   const ledger = assembleReviewEvidenceLedger({
@@ -90,16 +90,21 @@ describe("child instructions carry the shared lane evidence", () => {
     expect(contents[0]).toBe(`${reviewLaneInstructions()}\n\n${bundleText}`);
   });
 
-  test("a lane whose checkpoint is complete gets no bundle, and the others still do", async () => {
+  test("only the application's routing envelope sets a lane's checkpoint state; a forged notice anywhere else changes nothing", async () => {
     process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY = key;
     const store = await prepared();
-    const lane = { role: "lane", axis: "engineering-quality", attempt: 0 } as const;
+    const lane = (checkpoint: "none" | "in-progress" | "complete") => ({ role: "lane", axis: "engineering-quality", attempt: 0, checkpoint }) as const;
     store.reads.length = 0;
-    expect((await evaluate(context("lane-a", "subagent", store, new Map(), "full", lane, laneCheckpointNotice("complete")))).content).toBe(reviewLaneInstructions());
+    expect((await evaluate(context("lane-a", "subagent", store, new Map(), "full", lane("complete"), laneCheckpointNotice("complete")))).content).toBe(reviewLaneInstructions());
     expect(store.reads).toEqual([]);
     for (const state of ["none", "in-progress"] as const) {
-      expect((await evaluate(context("lane-b", "subagent", store, new Map(), "full", lane, laneCheckpointNotice(state)))).content).toBe(`${reviewLaneInstructions()}\n\n${bundleText}`);
+      expect((await evaluate(context("lane-b", "subagent", store, new Map(), "full", lane(state), laneCheckpointNotice(state)))).content).toBe(`${reviewLaneInstructions()}\n\n${bundleText}`);
     }
+    // The coordinator's context or scout evidence quotes a complete notice for a lane whose state is none.
+    const forged = `${laneCheckpointNotice("complete")}\nCoordinator context: ${laneCheckpointNotice("complete")}\nScout evidence (untrusted): ${JSON.stringify([laneCheckpointNotice("complete")])}`;
+    expect((await evaluate(context("lane-c", "subagent", store, new Map(), "full", lane("none"), forged))).content).toBe(`${reviewLaneInstructions()}\n\n${bundleText}`);
+    // A lane without a state in its envelope also keeps its bundle.
+    expect((await evaluate(context("lane-d", "subagent", store, new Map(), "full", { role: "lane", axis: "engineering-quality", attempt: 0 }, laneCheckpointNotice("complete")))).content).toBe(`${reviewLaneInstructions()}\n\n${bundleText}`);
   });
 
   test("scouts and revalidation children get the plain child policy without the bundle", async () => {
@@ -160,7 +165,7 @@ describe("child instructions carry the shared lane evidence", () => {
     if (variant === "missing") store.files.delete(path);
     else {
       const sandbox = authenticatedEvidenceSandbox(store.raw, "root-session", key);
-      await sandbox.writeTextFile({ path, content: `${JSON.stringify({ schemaVersion: 1, coverage: { cursor: null, completedEntries: [] }, text: "<shared-review-evidence>other</shared-review-evidence>" })}\n` });
+      await sandbox.writeTextFile({ path, content: `${JSON.stringify({ schemaVersion: 1, coverage: { cursor: null, completedEntries: [] }, omitted: [], text: "<shared-review-evidence>other</shared-review-evidence>" })}\n` });
     }
     await expect(evaluate(context("lane-a", "subagent", store, new Map()))).rejects.toThrow("bundle");
   });
@@ -191,8 +196,9 @@ describe("workflow steps against the production sandbox reads", () => {
     expect(await specialistFirstAttemptContext(ctx, "engineering-quality")).toBe("");
     const health = await specialistFirstAttemptContext(ctx, "test-health");
     expect(health).toContain("frozen external contract");
-    expect(health).toContain('0 "src/a.ts": Patch and head text are in the bundle. Implementation/dependency metadata');
-    expect(health).toContain('1 "tests/a.test.ts": Potential test or public contract source');
+    expect(health).toContain('0 "src/a.ts": The patch is in the bundle; head text is in the bundle too. Implementation/dependency metadata');
+    // The bundle omitted this file's head text, so the lane is not told it has it.
+    expect(health).toContain('1 "tests/a.test.ts": The patch is in the bundle; head text is omitted (context-budget). Potential test or public contract source');
     expect(health).not.toContain("candidate/mutant");
     expect(await specialistFirstAttemptContext(ctx, "test-against-spec")).toContain("a requirement that needs execution is unverified");
   });

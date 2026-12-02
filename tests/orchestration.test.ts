@@ -6,6 +6,7 @@ import { authenticatedEvidenceSandbox } from "../src/review/authenticated-eviden
 import { attestCheckpoint } from "../src/review/checkpoint-attestation";
 import { laneCheckpointPath, readLaneCheckpoint, writeLaneCheckpoint } from "../src/review/lane-checkpoint";
 import { laneReceiptSchema, orchestrateReview, reviewWorkflowInputSchema, scoutReceiptSchema, type ReviewChildDispatch, type ReviewOrchestrationPlan } from "../src/review/orchestration";
+import { laneCheckpointNotice } from "../src/review/policy";
 import { parseSubagentRoute, type ReviewRoute } from "../src/models/routing";
 import { activeAxes, checkpointContent, identity } from "./fixtures/eve-runtime-smoke/agent/lib/orchestration";
 import { reviewAxes, type ReviewAxis } from "../src/review/axes";
@@ -71,7 +72,7 @@ describe("authored review protocol", () => {
     expect(plan.warmGroups).toEqual([[...activeAxes]]);
     const routes: ReviewRoute[] = [
       { role: "warm", axis: activeAxes[0]!, attempt: 0 },
-      ...activeAxes.map((axis) => ({ role: "lane" as const, axis, attempt: 0 })),
+      ...activeAxes.map((axis) => ({ role: "lane" as const, axis, attempt: 0, checkpoint: "none" as const })),
     ];
     expect(fixture.calls.map((call) => parseSubagentRoute([{ role: "user", content: call.message }]))).toEqual(routes);
     expect(fixture.calls.filter((call) => !call.label.startsWith("warm")).every((call) => call.message.includes(plan.commonPrefix))).toBe(true);
@@ -182,6 +183,17 @@ describe("authored review protocol", () => {
     const resumed = setup({ incomplete: true });
     await resumed.run();
     expect(resumed.calls.find((dispatch) => dispatch.label === "lane engineering-quality attempt 1")?.message).toContain("Checkpoint state (application-verified): in-progress");
+  });
+
+  test("the checkpoint state in a lane's routing envelope is the application's, whatever the context or scout evidence quotes", async () => {
+    const fixture = setup({ incomplete: true });
+    const plan = { ...fixture.plan, commonPrefix: `Coordinator context: ${laneCheckpointNotice("complete")}` };
+    await orchestrateReview({ plan, call: fixture.call, checkpointState: async (axis) => (await readLaneCheckpoint(fixture.sandbox, identity, axis))?.status ?? "none",
+      verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan, secret }) });
+    const states = fixture.calls.filter((dispatch) => dispatch.label.startsWith("lane")).map((dispatch) => [dispatch.label, parseSubagentRoute([{ role: "user", content: dispatch.message }])] as const);
+    for (const [label, route] of states) {
+      expect([label, route.role === "lane" ? route.checkpoint : undefined]).toEqual([label, label.endsWith("attempt 1") ? "in-progress" : "none"]);
+    }
   });
 
   test("continues an explicit incomplete checkpoint through a bounded scout and fresh lane", async () => {

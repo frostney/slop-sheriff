@@ -41,21 +41,27 @@ export function specialistEntryScope(axis: ReviewAxis, path: string) {
  */
 export function specialistEntryObligations(
   axis: ReviewAxis,
-  entries: readonly { readonly path: string; readonly classification?: readonly string[] }[],
+  entries: readonly { readonly path: string; readonly status?: string; readonly classification?: readonly string[] }[],
   covered: readonly number[],
+  /** Changed files whose head text the bundle omits, by path, with the reason. */
+  omitted: readonly { readonly path: string; readonly reason: string }[],
 ): string {
   const lines: string[] = [];
   let obligation: string | null = null;
+  const omittedReason = new Map(omitted.map((entry) => [entry.path, entry.reason]));
   for (const index of covered) {
     const entry = entries[index];
     const scope = entry ? specialistEntryScope(axis, entry.path) : null;
     if (!entry || !scope) continue;
     obligation = scope.obligation;
-    // The bundle delivers every included patch, so "patch omitted" reasons do not apply.
+    // The bundle delivers every covered entry's patch; its head text only when it holds it.
+    const head = entry.status === "deleted" ? "the file is deleted at head, so there is no head text"
+      : omittedReason.has(entry.path) ? `head text is omitted (${omittedReason.get(entry.path)})`
+      : "head text is in the bundle too";
     const reason = entry.classification
       ? `Trusted-base classification: ${entry.classification.join(", ")}`
-      : scope.includePatch ? scope.reason : `Patch and head text are in the bundle. ${scope.reason}`;
-    lines.push(`${index} ${JSON.stringify(entry.path)}: ${reason}`);
+      : scope.includePatch ? scope.reason : `${scope.reason}`;
+    lines.push(entry.classification ? `${index} ${JSON.stringify(entry.path)}: ${reason}` : `${index} ${JSON.stringify(entry.path)}: The patch is in the bundle; ${head}. ${reason}`);
   }
   if (obligation === null) return "";
   return `Entry obligations for the entries the bundle delivers (every entry below carries this obligation: ${obligation})\n${lines.join("\n")}`;

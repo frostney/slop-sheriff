@@ -10,6 +10,7 @@ export async function writeFixtureLaneBundle(
   const file: LaneBundleFile = {
     schemaVersion: 1,
     coverage: { cursor: null, completedEntries: manifest.entries.map((_, index) => index) },
+    omitted: [],
     text,
   };
   await writeLaneBundle(runtime, manifest.patchFingerprint, file);

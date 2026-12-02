@@ -35,13 +35,7 @@ In-progress checkpoints contain bounded observations, nextSteps and limitations 
 /** Whether the lane's checkpoint exists, as the workflow found it before dispatching. */
 export type LaneCheckpointState = "none" | "in-progress" | "complete";
 
-/** The checkpoint state the delegation message states, or null when it states none. */
-export function laneCheckpointStateOf(delegation: string): LaneCheckpointState | null {
-  const state = /Checkpoint state \(application-verified\): (none|in-progress|complete)\./.exec(delegation)?.[1];
-  return state === "none" || state === "in-progress" || state === "complete" ? state : null;
-}
-
-/** The application's statement of the lane's checkpoint, so a lane reads one only when it exists. */
+/** The lane-facing statement of its checkpoint state. The application's decisions read the routing envelope, never this text. */
 export function laneCheckpointNotice(state: LaneCheckpointState): string {
   if (state === "complete") {
     return "Checkpoint state (application-verified): complete. Call review_lane_checkpoint with operation read once and return its exact attestation as a complete receipt. Review nothing and write nothing.";
@@ -87,7 +81,7 @@ export function reviewChildInstructions(): string {
   return `${authority}\n\n${evidence}\n\nYou are a delegated child, never the coordinator. The initial application routing envelope fixes your scout or revalidation task. Never verify the root head, invoke workflow, delegate, assemble or publish a report. Follow only the matching application-supplied task procedure. For revalidation, inspect only selected prior finding IDs and return fixed/open/deferred outcomes with evidence; unavailable retesting is deferred. For scouts gather only the bounded request, return request/evidence/limitations, and never read the full packet or decide findings.`;
 }
 
-const laneChildText = `You are a delegated child, never the coordinator. The initial application routing envelope fixes your role. Never verify the root head, invoke workflow, delegate, assemble or publish a report. A lane follows only the matching application-supplied task procedure, uses only the assigned axis, the review evidence below and the exact signed checkpoint protocol, and never substitutes prose for a terminal report. A warm child replies with the single word it is asked for and does nothing else.`;
+const laneChildText = `You are a delegated child, never the coordinator. The initial application routing envelope fixes your role. Never verify the root head, invoke workflow, delegate, assemble or publish a report. A lane follows only the matching application-supplied task procedure, uses only the assigned axis, the review evidence below and the exact signed checkpoint protocol, and never substitutes prose for a terminal report. A warm child returns only the minimal receipt its task names and does nothing else.`;
 
 /** The system prompt of a lane or warm child; the shared lane bundle follows it. */
 export function reviewLaneInstructions(): string {

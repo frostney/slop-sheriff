@@ -13,17 +13,17 @@ function context(result: { status: string; data?: unknown; error?: { message: st
 }
 
 describe("review child dispatch", () => {
-  test("a warm child is sent without an output schema, a lane with one", async () => {
+  test("a warm child and a lane are sent with the same output schema", async () => {
     const warm = context({ status: "completed" });
-    await dispatchReviewChild(warm.ctx, { label: "warm engineering-quality", message: "warm" });
-    expect(warm.sent[0]?.options).not.toHaveProperty("outputSchema");
+    await dispatchReviewChild(warm.ctx, { label: "warm engineering-quality", message: "warm", outputSchema: { type: "object" } });
     const lane = context({ status: "completed", data: { ok: true } });
     expect(await dispatchReviewChild(lane.ctx, { label: "lane", message: "lane", outputSchema: { type: "object" } })).toEqual({ ok: true });
-    expect(lane.sent[0]?.options).toHaveProperty("outputSchema", { type: "object" });
+    expect(warm.sent[0]?.options).toHaveProperty("outputSchema", { type: "object" });
+    expect(lane.sent[0]?.options).toEqual(warm.sent[0]?.options);
   });
 
   test("a failed warm child fails the dispatch like any other child", async () => {
     const failed = context({ status: "failed", error: { message: "Gateway refused" } });
-    await expect(dispatchReviewChild(failed.ctx, { label: "warm engineering-quality", message: "warm" })).rejects.toThrow("Review warm engineering-quality failed: Gateway refused");
+    await expect(dispatchReviewChild(failed.ctx, { label: "warm engineering-quality", message: "warm", outputSchema: { type: "object" } })).rejects.toThrow("Review warm engineering-quality failed: Gateway refused");
   });
 });

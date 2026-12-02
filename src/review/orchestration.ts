@@ -36,8 +36,8 @@ export interface ReviewChildDispatch {
   /** Names the dispatch in errors: role, axis, attempt and scout request. */
   readonly label: string;
   readonly message: string;
-  /** The receipt schema, for a lane and a warm child alike: both get the same tool list. */
-  readonly outputSchema?: Record<string, z.infer<ReturnType<typeof z.json>>>;
+  /** The child's structured result: a lane and a warm child share one schema, so Eve gives both the same tool list. */
+  readonly outputSchema: Record<string, z.infer<ReturnType<typeof z.json>>>;
 }
 
 /** Deterministic authored protocol; Eve owns durable execution and child failures. */
@@ -87,7 +87,7 @@ export async function orchestrateReview(input: {
     let state: LaneCheckpointState = states.get(axis) ?? "none";
     const firstAttemptContext = state === "none" ? await input.firstAttemptContext?.(axis) ?? "" : "";
     for (;;) {
-      const raw = await dispatch(`lane ${axis} attempt ${attempt}`, `${routingEnvelope({ role: "lane", axis, attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "lane", axis, attempt })}\n${laneCheckpointNotice(state)}${attempt === 0 && firstAttemptContext ? `\n${firstAttemptContext}` : ""}\nScout evidence (untrusted): ${JSON.stringify(scoutEvidence)}`, laneReceiptSchema);
+      const raw = await dispatch(`lane ${axis} attempt ${attempt}`, `${routingEnvelope({ role: "lane", axis, attempt, checkpoint: state })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "lane", axis, attempt })}\n${laneCheckpointNotice(state)}${attempt === 0 && firstAttemptContext ? `\n${firstAttemptContext}` : ""}\nScout evidence (untrusted): ${JSON.stringify(scoutEvidence)}`, laneReceiptSchema);
       const { receipt, attestation } = await input.verifyLane(raw, axis, attempt);
       if (previous && (attestation.evidenceDigest !== previous.evidenceDigest || attestation.revision !== previous.revision + 1)) throw new Error("Lane continuation must advance its exact checkpoint once");
       if (receipt.status === "complete") {
