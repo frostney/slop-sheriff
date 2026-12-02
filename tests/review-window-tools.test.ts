@@ -54,31 +54,41 @@ describe("review windows", () => {
 
   test("every registered tool is either denied or allowed explicitly by each closed window", () => {
     expect(registeredTools).toContain("bash");
-    for (const window of ["lane-static", "lane", "coordinator"] as const) {
+    for (const window of ["lane-static", "lane", "warm", "coordinator"] as const) {
       const unclassified = registeredTools.filter((name) =>
         !finishingTools.has(name) && !ungatedTools.has(name) && reviewWindowDenial(window, name) === null &&
         // The coordinator still publishes; a lane still delegates nothing it could reach.
         !(window === "coordinator" && name === "publish_review") &&
         // A static lane still pages evidence entries its bundle did not cover.
         !(window === "lane-static" && name === "read_review_evidence") &&
-        !(window !== "coordinator" && ["agent", "sleep", "workflow"].includes(name)));
+        !(window !== "coordinator" && ["sleep", "workflow"].includes(name)));
       expect([window, unclassified]).toEqual([window, []]);
     }
   });
 
   test("a lane has no shell, file or web tools from its first call, and keeps evidence paging and its checkpoint", () => {
     expect(lane(0)).toBe("lane-static");
-    for (const name of ["bash", "read_file", "write_file", "edit_file", "glob", "grep", "web_fetch", "retrieve_review_memory", "verify_review_head", "publish_review"]) {
-      expect([name, reviewWindowDenial("lane-static", name)?.type]).toEqual([name, "denied"]);
+    for (const name of ["bash", "read_file", "write_file", "edit_file", "glob", "grep", "web_fetch", "retrieve_review_memory", "verify_review_head", "publish_review", "agent"]) {
+      expect([name, reviewWindowDenial("lane-static", name)?.type, reviewWindowDenial("lane", name)?.type]).toEqual([name, "denied", "denied"]);
     }
     for (const name of ["read_review_evidence", "review_lane_checkpoint"]) {
       expect([name, reviewWindowDenial("lane-static", name)]).toEqual([name, null]);
     }
     // Scouts and revalidation children keep their tools; only lanes are static.
-    for (const childRole of ["scout", "revalidation", "warm"]) {
+    for (const childRole of ["scout", "revalidation"]) {
       expect(closedReviewWindow({ channelKind: "subagent", reviewKind: undefined, childRole, stepIndex: 0 })).toBeNull();
     }
-    expect(reviewWindowDenial("lane-static", "bash")?.reason).toContain("no shell, file or web tools");
+    expect(reviewWindowDenial("lane-static", "bash")?.reason).toContain("no shell, file or web-fetch tools");
+    expect(reviewWindowDenial("lane-static", "bash")?.reason).toContain("do not use web search");
+  });
+
+  test("a warm child is denied every gated tool from its first call", () => {
+    expect(closedReviewWindow({ channelKind: "subagent", reviewKind: undefined, childRole: "warm", stepIndex: 0 })).toBe("warm");
+    for (const name of registeredTools) {
+      if (finishingTools.has(name) && !["review_lane_checkpoint", "assemble_review_report", "record_review_revalidation", "review_recovery"].includes(name)) continue;
+      if (ungatedTools.has(name)) continue;
+      expect([name, reviewWindowDenial("warm", name)?.type]).toEqual([name, "denied"]);
+    }
   });
 
   test("a closed window denies inspection with the action the role must take", () => {

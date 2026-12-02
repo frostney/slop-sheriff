@@ -1,6 +1,11 @@
 import type { WorkflowToolContext } from "eve/tools";
 import { z } from "zod";
-import { currentReviewEvidenceIdentity } from "./review-evidence";
+import { currentLaneCheckpointIdentity, currentReviewEvidenceIdentity } from "./review-evidence";
+import { getReviewEvidenceSandbox } from "./evidence-sandbox";
+import { readLaneCheckpoint } from "../../src/review/lane-checkpoint";
+import { isSpecialistAxis, specialistEntryObligations } from "../../src/review/specialist-scope";
+import { readLaneBundleFile, readReviewEvidenceManifest } from "../../src/review/evidence-bundle";
+import type { LaneCheckpointState } from "../../src/review/policy";
 import { recoveryStateFromAuth } from "./review-recovery";
 import { reviewContextAttributes } from "../../src/github/trusted-context";
 import { laneReceiptSchema, type ReviewOrchestrationPlan } from "../../src/review/orchestration";
@@ -35,3 +40,22 @@ export function verifyReviewLaneReceipt(input: {
   return { receipt, attestation };
 }
 
+
+type SandboxContext = Parameters<typeof getReviewEvidenceSandbox>[0];
+
+/** The lane's checkpoint as the workflow finds it before dispatching its first attempt. */
+export async function laneCheckpointState(ctx: SandboxContext, axis: ReviewAxis): Promise<LaneCheckpointState> {
+  const sandbox = await getReviewEvidenceSandbox(ctx);
+  const identity = await currentLaneCheckpointIdentity(ctx.session.auth.current, sandbox);
+  return (await readLaneCheckpoint(sandbox, identity, axis))?.status ?? "none";
+}
+
+/** A specialist lane's obligations for the entries its bundle delivers, for its first message. */
+export async function specialistFirstAttemptContext(ctx: SandboxContext, axis: ReviewAxis): Promise<string> {
+  if (!isSpecialistAxis(axis)) return "";
+  const sandbox = await getReviewEvidenceSandbox(ctx);
+  const identity = await currentLaneCheckpointIdentity(ctx.session.auth.current, sandbox);
+  const manifest = await readReviewEvidenceManifest(sandbox, identity);
+  const bundle = await readLaneBundleFile(sandbox, manifest.patchFingerprint);
+  return specialistEntryObligations(axis, manifest.entries, bundle?.coverage.completedEntries ?? []);
+}

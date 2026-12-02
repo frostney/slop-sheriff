@@ -112,7 +112,7 @@ export default defineEval({
     const repeated = await authored.session.send("KGR-EVAL-AUTHORED-REPEAT");
     t.check(repeated.reply, includes("AUTHORED-REPLAY-COMPLETE"));
     repeated.noFailedCalls();
-    if (new Set(openedChildren(repeated)).size !== 4) throw new Error("Same-root replay did not reuse complete checkpoints");
+    if (new Set(openedChildren(repeated)).size !== 3) throw new Error("Same-root replay warmed or reran completed lanes");
 
     const guarded = await t.send("KGR-EVAL-ROOT-GUARD");
     t.check(guarded.reply, includes("ROOT-GUARD-COMPLETE"));

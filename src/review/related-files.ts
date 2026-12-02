@@ -20,7 +20,7 @@ const emittedExtensions: Readonly<Record<string, readonly string[]>> = {
 };
 
 /** Languages whose relative imports the selection can read. */
-export const relatedFileSupport = "relative imports in JavaScript/TypeScript and Python files";
+export const relatedFileSupport = "relative imports in JavaScript/TypeScript and Python files (names on the continuation lines of a parenthesised Python import are not followed)";
 
 /** The git pathspecs of every supported language. */
 export const relatedFilePathspecs: readonly string[] = [
@@ -65,6 +65,8 @@ function scriptCandidates(from: string, specifier: string): string[] {
 
 function pythonCandidates(from: string, level: number, module: string, names: string): string[] {
   let directory = posix.dirname(from);
+  // A level above the repository root names nothing in it.
+  if (level - 1 > (directory === "." ? 0 : directory.split("/").length)) return [];
   for (let up = 1; up < level; up++) directory = posix.dirname(directory);
   const parts = module.split(".").filter(Boolean);
   const importedNames = names
@@ -73,7 +75,7 @@ function pythonCandidates(from: string, level: number, module: string, names: st
     .map((name) => name.trim().split(/\s+as\s+/)[0]?.trim() ?? "")
     .filter((name) => /^\w+$/.test(name));
   const modulePath = posix.join(directory, ...parts);
-  const candidates = [`${modulePath}.py`, posix.join(modulePath, "__init__.py")];
+  const candidates = parts.length > 0 ? [`${modulePath}.py`, posix.join(modulePath, "__init__.py")] : [posix.join(modulePath, "__init__.py")];
   for (const name of importedNames) {
     candidates.push(posix.join(modulePath, `${name}.py`), posix.join(modulePath, name, "__init__.py"));
   }
@@ -93,7 +95,7 @@ export function resolveRelativeImports(
   const resolved = new Set<string>();
   if (language === "script") {
     for (const match of line.matchAll(scriptImportPattern)) {
-      const hit = scriptCandidates(from, match[1] ?? "").find(exists);
+      const hit = scriptCandidates(from, match[1] ?? "").find((candidate) => languageOf(candidate) !== null && exists(candidate));
       if (hit) resolved.add(hit);
     }
   } else if (language === "python") {
@@ -146,5 +148,6 @@ export function selectRelatedFiles(input: {
     if (input.changed.has(path) || !isTestPath(path)) continue;
     if (imported.some((target) => anchors.has(target))) tests.add(path);
   }
-  return { source: [...source].sort(), tests: [...tests].sort() };
+  const byCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  return { source: [...source].sort(byCodeUnits), tests: [...tests].sort(byCodeUnits) };
 }

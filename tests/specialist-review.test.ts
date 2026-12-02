@@ -124,6 +124,25 @@ describe("specialist evidence obligations", () => {
     expect(schema).toHaveProperty("properties.checkpoint.anyOf.0.properties.completedReport.anyOf.0.properties.specialistChecks.anyOf.0.items.properties.status.enum", ["passed", "failed", "unverified", "out-of-scope"]);
   });
 
+  test("an all-static lane report, with no executed probes, assembles into a canonical report", () => {
+    const finding = (title: string) => ({
+      category: "QUALITY" as const, severity: "IMPORTANT" as const, title, location: { path: "src/main.ts", line: 1, symbol: null },
+      evidence: ["Static trace of the changed validator in the bundle."], impact: "Invalid input reaches state.", impactSummary: "Invalid input reaches state.",
+      remedy: "Reject it at the boundary.", staticOnly: true, churn: null,
+    });
+    const draft: ReviewReportDraft = {
+      scope: { claim: "CLI validation", dirtyState: "clean" },
+      coverage: { staticOnly: ["No execution in a static lane"], unreached: [] },
+      churn: { window: "Prepared history", symbolCoverage: [], fileFallbacks: ["File-level history only"] },
+      probes: [], freshFindings: [finding("Validator accepts empty input"), finding("Validator drops the error path")], verifiedClaims: [], limitations: [],
+    };
+    const assembled = assembleCanonicalReviewReport({ draft, generatedAt: "2026-12-02T00:00:00.000Z", priorReport: null, state: beginReportAssembly({ executionRevision: "review-report-v2", repositoryId: "R_fixture", pullRequest: 1, ...identity, planKind: "full", baselineHead: null, reviewPaths: ["src/main.ts"], activeAxes: ["engineering-quality"], selectedFindingIds: [] }) });
+    expect(assembled.report?.findings).toHaveLength(2);
+    expect(assembled.report?.findings.every((entry) => entry.staticOnly)).toBe(true);
+    expect(assembled.report?.probes).toEqual([]);
+    expect(assembled.report?.coverage.staticOnly).toEqual(["No execution in a static lane"]);
+  });
+
   test("all specialist outcomes reach canonical report assembly without coordinator restatement", () => {
     const draft: ReviewReportDraft = { scope: { claim: "CLI validation", dirtyState: "clean" }, coverage: { staticOnly: [], unreached: [] }, churn: { window: "90 days", symbolCoverage: [], fileFallbacks: [] }, probes: [], freshFindings: [], verifiedClaims: [], limitations: [] };
     const completed = checkpointContent("test-against-spec").completedReport;

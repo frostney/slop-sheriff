@@ -8,7 +8,7 @@ import {
 } from "eve/evals";
 import { routingEnvelope } from "../../../../src/models/routing";
 import { parseSubagentRoute } from "../../../../src/models/routing";
-import { reviewChildInstructions, reviewTaskInstructions } from "../../../../src/review/policy";
+import { reviewLaneInstructions, reviewTaskInstructions, warmTaskInstructions } from "../../../../src/review/policy";
 import { recordReviewWindow } from "../../../../agent/lib/review-window";
 import { coordinatorChannelKind } from "../../../../src/review/probe-window";
 import productionAgent from "../../../../agent/agent";
@@ -26,6 +26,13 @@ function respond(request: MockModelRequest): MockModelResponse | string {
   const prompt = request.userMessages.join("\n");
   const system = request.messages.filter((message) => message.role === "system").map((message) => message.text).join("\n");
   if (!system.includes("Slop Sheriff")) throw new Error("Production role instructions were not resolved by Eve");
+
+  // A warm child is reached by its route, not a scenario marker: its message is
+  // the routing envelope and the one-word task, and its system prompt is the lane policy.
+  if (prompt.includes('"role":"warm"')) {
+    if (!prompt.includes(warmTaskInstructions) || !system.includes(reviewLaneInstructions())) throw new Error("The warm child did not get the lane prefix and its one-word task");
+    return "OK";
+  }
 
   if (prompt.includes("KGR-EVAL-BUDGET-CHILD")) {
     // Recorded PR42 descendant input, aggregated into one terminal child.
@@ -46,7 +53,7 @@ function respond(request: MockModelRequest): MockModelResponse | string {
   if (prompt.includes("KGR-EVAL-ROLE-CHILD")) {
     if (!prompt.includes("Freeze these expectations before judging the tests against the implementation") || system.includes("Call workflow once")) throw new Error("Specialist inherited the wrong role policy");
     // Every child shares the one child policy; its task policy arrives once, in the message.
-    if (!system.includes(reviewChildInstructions()) || system.includes("Freeze these expectations before judging the tests against the implementation")) {
+    if (!system.includes(reviewLaneInstructions()) || system.includes("Freeze these expectations before judging the tests against the implementation")) {
       throw new Error("A child's system prompt is not the shared child policy");
     }
     return "ROLE-CHILD-COMPLETE";
@@ -102,8 +109,6 @@ function respond(request: MockModelRequest): MockModelResponse | string {
 
   if (prompt.includes("KGR-EVAL-AUTHORED-CHILD")) {
     const route = parseSubagentRoute(request.userMessages.map((content) => ({ role: "user", content })));
-    // A warm child writes the prompt cache and generates nothing, as the provider's prewarm does.
-    if (route.role === "warm") return { text: "", usage: { inputTokens: 1_000, outputTokens: 0 } };
     if (route.role === "scout") return { toolCalls: [{ name: "eve__reply", input: { request: "lookup", evidence: "found-symbol", limitations: [] } }] };
     if (route.role !== "lane") throw new Error("Invalid authored child route");
     if (route.attempt === 1 && !prompt.includes("found-symbol")) throw new Error("Fresh continuation lost scout evidence");
@@ -125,7 +130,8 @@ function respond(request: MockModelRequest): MockModelResponse | string {
     if (!hasToolResult(request, "fixture_prepare")) return { toolCalls: [{ name: "fixture_prepare", input: {} }] };
     const result = request.toolResults.find((item) => item.name === "workflow");
     if (!result) return { toolCalls: [{ name: "workflow", input: { context: "Synthetic review claim" } }] };
-    if (result.isError || !JSON.stringify(result.output).includes('"complete":true')) throw new Error("Authored review failed: " + JSON.stringify(result.output));
+    // The warm child settled through the production dispatch: it answered its one word.
+    if (result.isError || !JSON.stringify(result.output).includes('"complete":true') || !JSON.stringify(result.output).includes('"warm":{"dispatched":1,"failed":0}')) throw new Error("Authored review failed: " + JSON.stringify(result.output));
     return "AUTHORED-REVIEW-COMPLETE";
   }
 

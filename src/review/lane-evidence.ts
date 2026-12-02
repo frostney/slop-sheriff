@@ -32,7 +32,7 @@ export async function readLaneReviewEvidencePacket(
     manifest,
   });
   await validatePreparedArtifactArchives(sandbox, ledger);
-  // Paging continues from the entries this bundle delivered.
+  // The bundle's digest is bound in the ledger; paging continues after the entries it delivered.
   await readLaneBundle(sandbox, ledger);
   const checkpoint = await readLaneCheckpoint(
     sandbox,

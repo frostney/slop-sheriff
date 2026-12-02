@@ -26,8 +26,9 @@ const eveAgentCallerPrefix = [
 export type ReviewRoute =
   | { readonly role: "coordinator"; readonly attempt: number }
   | { readonly role: "lane"; readonly axis: ReviewAxis; readonly attempt: number }
-  // Writes the shared lane prefix into the model's prompt cache and generates
-  // nothing. `axis` names the lane whose model it warms.
+  // Sends the shared lane prefix to a lane's model with a one-word task, so the
+  // lanes that follow read it from the prompt cache. `axis` names the lane whose
+  // model it warms.
   | { readonly role: "warm"; readonly axis: ReviewAxis; readonly attempt: number }
   | { readonly role: "revalidation"; readonly attempt: number }
   | { readonly role: "scout"; readonly attempt: number };
@@ -111,9 +112,8 @@ export function chainForRoute(
 }
 
 /**
- * One axis for each distinct primary model the lanes will call, in lane order,
- * limited to models that can prewarm their prompt cache. Warming that axis's
- * route writes the prefix every lane on that model shares.
+ * One axis for each distinct primary model the lanes will call, in lane order.
+ * Warming that axis's route sends the prefix every lane on that model shares.
  */
 export function warmAxesForLanes(
   config: ReviewConfig,
@@ -122,7 +122,7 @@ export function warmAxesForLanes(
   const warmed = new Set<string>();
   return axes.filter((axis) => {
     const model = chainForRoute(config, { role: "warm", axis, attempt: 0 })[0];
-    if (!model?.startsWith("openai/") || warmed.has(model)) return false;
+    if (model === undefined || warmed.has(model)) return false;
     warmed.add(model);
     return true;
   });
@@ -143,9 +143,9 @@ export function selectRoutedModel(input: {
         readonly caching: "auto";
         readonly models?: readonly string[];
       };
-      readonly openai?:
-        | { readonly reasoningEffort: "xhigh" }
-        | { readonly promptCacheOptions: { readonly prewarm: true } };
+      readonly openai?: {
+        readonly reasoningEffort: "xhigh";
+      };
     };
   };
 } {
@@ -162,16 +162,15 @@ export function selectRoutedModel(input: {
   // Attempts count fresh checkpoint continuations. Gateway owns failover
   // within each invocation, independently of the number of evidence packets.
   const model = chain[0];
-  const fallbacks = chain.slice(1);
+  // Warming is best effort on the lane's own model; a fallback model would not
+  // hold the lane's prefix.
+  const fallbacks = route.role === "warm" ? [] : chain.slice(1);
   const gatewayOptions = {
     caching: "auto" as const,
     ...(fallbacks.length > 0 ? { models: fallbacks } : {}),
   };
   const specialistOpenAi =
     route.role === "scout" && model.startsWith("openai/");
-  // OpenAI writes the prompt prefix and generates nothing. It matches the same
-  // model and reasoning setting as the lanes, so only the prewarm flag differs.
-  const prewarm = route.role === "warm" && model.startsWith("openai/");
   return {
     model,
     modelOptions: {
@@ -180,7 +179,6 @@ export function selectRoutedModel(input: {
         ...(specialistOpenAi
           ? { openai: { reasoningEffort: "xhigh" } }
           : {}),
-        ...(prewarm ? { openai: { promptCacheOptions: { prewarm: true } } } : {}),
       },
     },
   };

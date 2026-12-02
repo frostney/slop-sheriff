@@ -110,51 +110,63 @@ repository-owned disposition. Stale, mismatched, or unavailable
 application-owned evidence fails closed before lanes run.
 
 The same preparation phase writes one deterministic text bundle that every lane
-reads, and binds its SHA-256 in the ledger. The bundle holds the common
-evidence and the core packet from the start of the manifest (included patches
-within the packet character budget), the full head text of every changed
-non-binary file that is not generated or vendored, the unchanged non-test
-source files one relative import away from changed source (imported by it or
-importing it), and the unchanged tests that import changed or related source.
-Related files are chosen by import relationship alone, for JavaScript,
-TypeScript and Python; no file or line count ranks them. The file text shares
-the packet's character budget; a file that does not fit is listed by path as
-omitted and never truncated. The bundle also records which manifest entries it
-delivers, which is the lane's attempt-zero progress. Preparation runs in the
-credential-free sandbox like the rest of it.
+reads, and binds its SHA-256 in the ledger (execution revision
+`review-evidence-v4`; a ledger prepared under v3 fails closed and is prepared
+again). The bundle holds the common evidence and the core packet from the start
+of the manifest, the full head text of every changed non-binary file that is
+not generated or vendored, the unchanged non-test source files one relative
+import away from changed source (imported by it or importing it), and the
+unchanged tests that import changed or related source. Related files are chosen
+by import relationship alone, for JavaScript, TypeScript and Python; no file or
+line count ranks them. One total character budget, the packet's own, is charged
+for everything in the text (common evidence, packet, file wrappers and the
+omitted list) and filled in that order: packet, changed files, related source,
+related tests. A file that does not fit is listed by path as omitted and never
+truncated; a changed file that is not valid UTF-8 text is omitted the same way,
+and an unreadable one fails preparation. The bundle also records which manifest
+entries it delivers, which is a lane's attempt-zero progress. Preparation runs
+in the credential-free sandbox like the rest of it.
 
-Every child's system prompt is the shared child policy followed by that bundle,
-read from the sandbox once per review identity inside Eve's memo, so the
-tools and system prompt are one byte-identical cached prefix across the
-review. The coordinator's instructions do not change. The dispatch message
-still carries the child's task policy. Lanes page the manifest-tail packet
-through `read_review_evidence` only when the bundle did not cover every entry.
-Their checkpoints bind the ledger digest. Child routing envelopes contain an
-exact skill axis or the `warm`, `revalidation` or `scout` role. Dynamic model
-routing maps these roles directly to trusted `agents` configuration.
+A lane's or warm child's system prompt is the static lane policy followed by that
+bundle, so the tools and system prompt are one byte-identical cached prefix
+across them. Each child session reads the bundle from the sandbox once, on its
+first evaluation, and keeps it in Eve's memo in parts that stay under Eve's
+per-result and per-evaluation memo limits. Scouts and revalidation children
+investigate on their own and keep the plain child policy without the bundle. The
+coordinator's instructions do not change. The dispatch message still carries the
+child's task policy. Lanes page the packet after the bundle through
+`read_review_evidence` only when the bundle did not cover every entry. Their
+checkpoints bind the ledger digest. Child routing envelopes contain an exact
+skill axis or the `warm`, `revalidation` or `scout` role. Dynamic model routing
+maps these roles directly to trusted `agents` configuration.
 
 AI Gateway receives the first model and its ordered `models` fallback array.
 The Gateway generation lookup records the actual model and provider that
 served the response, including when a fallback succeeded.
 
 Every active axis is a fresh invocation. When the workflow starts it dispatches
-one `warm` child for each distinct OpenAI lane model, which counts toward the
-sixteen dispatches. The dynamic model gives the warm route
-`providerOptions.openai.promptCacheOptions.prewarm`, merged with the Gateway
-options, so the model writes the shared prefix and generates nothing; the
-dispatch passes no output schema. The model and reasoning setting match the
-lanes', which keeps the cached prefix shared. A warm failure fails the workflow
-like any child failure. Once every warm child has finished, every attempt-zero
-axis starts in one concurrent fan-out, and each lane reads the cache instead
-of racing to write it. No axis waits for claim-and-specification. Prepared
-repository memory is advisory evidence that each axis must revalidate against
-the current pull request.
+one `warm` child for each distinct lane model, unless every lane's checkpoint is
+already complete. A warm child has its lane's model and options (without
+fallback models), the lanes' system prompt, and the one-word task "Reply with
+the single word OK"; it sends no output schema. Warming is best effort and
+outside the sixteen lane and scout dispatches: a failed warm child is logged and
+the lanes start regardless. Once every warm child has settled, every
+attempt-zero axis starts in one concurrent fan-out, and each lane reads the
+cache instead of racing to write it. The warm approval window denies every
+gated tool. No axis waits for claim-and-specification. Prepared repository
+memory is advisory evidence that each axis must revalidate against the current
+pull request.
 
 A lane is static. Its evidence is in its system prompt, and it has no shell,
-file or web tool: the approval policy denies them from its first call, while
-`read_review_evidence` paging and `review_lane_checkpoint` stay. It thinks the
-review through, writes one complete checkpoint as its first tool call, and
-returns the receipt. Every candidate is `staticOnly`, specialist checks that
+file, web-fetch or delegation tool: the approval policy denies them from its
+first call, while `read_review_evidence` paging and `review_lane_checkpoint`
+stay. Provider-run `web_search` and Eve's catalog tools cannot be denied, and
+Eve's dynamic tool slot cannot hide only `web_search`, so the lane policy tells
+a lane not to use search or load skills. It thinks the
+review through, writes one checkpoint as its first tool call (complete, or
+in-progress when the bundle did not cover every entry), and returns the
+receipt. A specialist lane's first message also carries the obligations of the
+entries its bundle delivers. Every candidate is `staticOnly`, specialist checks that
 need execution are `unverified`, and churn comes from the prepared history with
 any file-level fallback disclosed. When the bundle did not cover every entry,
 the lane writes an in-progress checkpoint and a fresh continuation pages the
@@ -202,7 +214,7 @@ lane attests to the call that opened it and its axis and attempt tell
 dispatches apart. A native hook lock rejects competing active workflow runs
 for the same root.
 
-A lane is denied its shell, file, web-fetch, memory and head-verification tools
+A lane is denied its shell, file, web-fetch, memory, delegation and head-verification tools
 from its first call; its remaining evidence window closes after twelve model
 calls of its turn, and the coordinator's after sixteen in a full or delta
 review. Before each model call

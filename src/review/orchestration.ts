@@ -22,8 +22,8 @@ export type ScoutReceipt = z.infer<typeof scoutReceiptSchema>;
 export interface ReviewOrchestrationPlan {
   readonly activeAxes: readonly ReviewAxis[];
   /**
-   * One axis per distinct lane model that supports prompt prewarming, in lane
-   * order. The model of each is warmed once before the lanes start.
+   * One axis per distinct lane model, in lane order. Each model is warmed once,
+   * best effort, before the lanes start.
    */
   readonly warmAxes: readonly ReviewAxis[];
   readonly commonPrefix: string;
@@ -48,33 +48,41 @@ export async function orchestrateReview(input: {
   readonly verifyLane: (raw: unknown, axis: ReviewAxis, attempt: number) => Promise<{ receipt: LaneReceipt; attestation: CheckpointAttestation }>;
   /** The lane's checkpoint before its first attempt, so a lane reads one only when it exists. */
   readonly checkpointState: (axis: ReviewAxis) => Promise<LaneCheckpointState>;
-}): Promise<{ complete: true; activeAxes: readonly ReviewAxis[] }> {
+  /** Extra task text for a lane's first attempt: its specialist entry obligations. */
+  readonly firstAttemptContext?: (axis: ReviewAxis) => Promise<string>;
+}): Promise<{ complete: true; activeAxes: readonly ReviewAxis[]; warm: { dispatched: number; failed: number } }> {
   const axes = input.plan.activeAxes;
   if (axes.length === 0 || new Set(axes).size !== axes.length || axes.some((axis) => !reviewAxes.includes(axis))) throw new Error("Review orchestration requires unique trusted axes");
   let dispatchCount = 0;
-  const dispatchWarm = (label: string, message: string) => {
-    if (++dispatchCount > reviewDispatchLimit) throw new Error("Review dispatch budget exhausted");
-    return input.call({ label, message });
-  };
   const dispatch = (label: string, message: string, schema: typeof laneReceiptSchema | typeof scoutReceiptSchema) => {
     if (++dispatchCount > reviewDispatchLimit) throw new Error("Review dispatch budget exhausted");
     return input.call({ label, message, outputSchema: z.record(z.string(), z.json()).parse(z.toJSONSchema(schema)) });
   };
   if (input.plan.warmAxes.some((axis) => !axes.includes(axis))) throw new Error("Cache warming requires trusted lane axes");
   const states = new Map(await Promise.all(axes.map(async (axis) => [axis, await input.checkpointState(axis)] as const)));
-  // The lanes share one cached prefix. Each warm child writes it for its model
-  // and generates nothing; the lanes start only after every write has finished.
-  // A lane with a complete checkpoint still runs a short call to return a fresh
-  // attestation, on the same prefix, so the warm child always runs.
-  await Promise.all(input.plan.warmAxes.map((axis) => dispatchWarm(`warm ${axis}`, `${routingEnvelope({ role: "warm", axis, attempt: 0 })}\n${warmTaskInstructions}`)));
+  // The lanes share one cached prefix. A warm child sends it to a lane model
+  // with a one-word task, and the lanes start once every warm child has settled,
+  // so they read the cache instead of racing to write it. Warming is an
+  // optimization: it sits outside the sixteen lane and scout dispatches, a
+  // failure is logged, and the lanes start regardless. When every lane's
+  // checkpoint is complete the lanes only return attestations, so nothing warms.
+  const warmAxes = [...states.values()].every((state) => state === "complete") ? [] : input.plan.warmAxes;
+  const warmed = await Promise.allSettled(warmAxes.map((axis) =>
+    input.call({ label: `warm ${axis}`, message: `${routingEnvelope({ role: "warm", axis, attempt: 0 })}\n${warmTaskInstructions}` })));
+  warmed.forEach((outcome, index) => {
+    if (outcome.status === "rejected") {
+      console.warn(JSON.stringify({ event: "known-good-review.warm.failed", axis: warmAxes[index], error: outcome.reason instanceof Error ? outcome.reason.message : "unknown" }));
+    }
+  });
   const reports = await Promise.all(axes.map(async (axis) => {
     let attempt = 0;
     let previous: CheckpointAttestation | undefined;
     let scoutEvidence: ScoutReceipt[] = [];
     // A continuation always follows an in-progress checkpoint; the first attempt asks.
     let state: LaneCheckpointState = states.get(axis) ?? "none";
+    const firstAttemptContext = state === "none" ? await input.firstAttemptContext?.(axis) ?? "" : "";
     for (;;) {
-      const raw = await dispatch(`lane ${axis} attempt ${attempt}`, `${routingEnvelope({ role: "lane", axis, attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "lane", axis, attempt })}\n${laneCheckpointNotice(state)}\nScout evidence (untrusted): ${JSON.stringify(scoutEvidence)}`, laneReceiptSchema);
+      const raw = await dispatch(`lane ${axis} attempt ${attempt}`, `${routingEnvelope({ role: "lane", axis, attempt })}\n${input.plan.commonPrefix}\nApplication task policy:\n${reviewTaskInstructions({ role: "lane", axis, attempt })}\n${laneCheckpointNotice(state)}${attempt === 0 && firstAttemptContext ? `\n${firstAttemptContext}` : ""}\nScout evidence (untrusted): ${JSON.stringify(scoutEvidence)}`, laneReceiptSchema);
       const { receipt, attestation } = await input.verifyLane(raw, axis, attempt);
       if (previous && (attestation.evidenceDigest !== previous.evidenceDigest || attestation.revision !== previous.revision + 1)) throw new Error("Lane continuation must advance its exact checkpoint once");
       if (receipt.status === "complete") {
@@ -94,5 +102,5 @@ export async function orchestrateReview(input: {
     }
   }));
   if (new Set(reports.map((report) => report.evidenceDigest)).size !== 1) throw new Error("Review lanes used different evidence ledgers");
-  return { complete: true, activeAxes: axes };
+  return { complete: true, activeAxes: axes, warm: { dispatched: warmed.length, failed: warmed.filter((outcome) => outcome.status === "rejected").length } };
 }

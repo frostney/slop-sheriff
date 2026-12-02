@@ -437,6 +437,7 @@ async function buildReviewEvidencePacket(
   manifest: ReviewEvidenceManifest,
   progress: ReviewEvidenceProgress,
   axis: ReviewAxis,
+  characterBudget = reviewEvidencePacketCharacters,
 ) {
   validateReviewEvidenceProgress(progress, manifest);
   if (progress.cursor === null) {
@@ -460,7 +461,7 @@ async function buildReviewEvidencePacket(
     },
     totalEntries: manifest.entries.length,
   }).length;
-  let remainingCharacters = reviewEvidencePacketCharacters - envelopeCharacters;
+  let remainingCharacters = characterBudget - envelopeCharacters;
   const entries: Array<z.infer<typeof packetEntrySchema>> = [];
   const completedEntries = [...progress.completedEntries];
 
@@ -554,12 +555,13 @@ async function buildReviewEvidencePacket(
 export async function buildCoreReviewEvidencePacket(
   sandbox: ReviewEvidenceSandbox,
   manifest: ReviewEvidenceManifest,
+  characterBudget: number,
 ) {
   const start: ReviewEvidenceProgress = {
     cursor: manifest.entries.length === 0 ? null : { entryIndex: 0, characterOffset: 0 },
     completedEntries: [],
   };
-  return buildReviewEvidencePacket(sandbox, manifest, start, "engineering-quality");
+  return buildReviewEvidencePacket(sandbox, manifest, start, "engineering-quality", characterBudget);
 }
 
 export async function readNextReviewEvidencePacket(

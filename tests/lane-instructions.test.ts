@@ -1,15 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import type { DynamicContext } from "eve";
 import instructions from "../agent/instructions";
-import { laneBundleMemoCharacters, sharedLaneEvidence, splitLaneBundle } from "../agent/lib/lane-evidence-instructions";
+import { laneBundleMemoPartBytes, sharedLaneEvidence, splitLaneBundle } from "../agent/lib/lane-evidence-instructions";
 import { withTrustedReviewContext } from "../src/github/trusted-context";
 import { authenticatedEvidenceSandbox } from "../src/review/authenticated-evidence";
-import { reviewEvidenceManifestSchema } from "../src/review/evidence-bundle";
+import { reviewEvidenceManifestSchema, writeIncludedReviewEvidence, writeReviewEvidenceManifest } from "../src/review/evidence-bundle";
 import { assembleReviewEvidenceLedger, writeReviewEvidenceLedger } from "../src/review/evidence-ledger";
 import { prepareExactHeadGitHubEvidence } from "../src/review/github-evidence";
 import { capabilityPreflightSchema } from "../src/review/capability-preflight";
 import { laneBundleDigest, laneBundlePath, type LaneBundleFile } from "../src/review/evidence-bundle";
-import { reviewChildInstructions, reviewCoordinatorInstructions } from "../src/review/policy";
+import { reviewChildInstructions, reviewCoordinatorInstructions, reviewLaneInstructions } from "../src/review/policy";
+import { routingEnvelope, type ReviewRoute } from "../src/models/routing";
+import { ContextContainer, contextStorage } from "./fixtures/eve-context";
+import { checkpointContent } from "./fixtures/eve-runtime-smoke/agent/lib/orchestration";
+import { writeLaneCheckpoint } from "../src/review/lane-checkpoint";
+import { laneCheckpointState, specialistFirstAttemptContext } from "../agent/lib/review-workflow";
 import { commonWorkFixture } from "./common-work-fixture";
 // Eve evaluates a dynamic definition through this module; it is the runtime's own.
 import { dynamicEvaluate } from "../node_modules/eve/dist/src/dynamic/definition.js";
@@ -29,10 +34,16 @@ async function prepared() {
   const raw = {
     async readTextFile({ path }: { path: string }) { reads.push(path); return files.get(path) ?? null; },
     async writeTextFile({ path, content }: { path: string; content: string }) { files.set(path, content); },
+    async removePath() {},
   };
   const sandbox = authenticatedEvidenceSandbox(raw, "root-session", key);
-  const manifest = reviewEvidenceManifestSchema.parse({ schemaVersion: 1, baseSha: identity.baseSha, headSha, patchFingerprint: identity.patchFingerprint, entries: [] });
-  const file: LaneBundleFile = { schemaVersion: 1, coverage: { cursor: null, completedEntries: [] }, text: bundleText };
+  const entries = [
+    await writeIncludedReviewEvidence(sandbox, { patchFingerprint: identity.patchFingerprint, path: "src/a.ts", patch: "+a\n", patchTokens: 1, status: "modified" }),
+    await writeIncludedReviewEvidence(sandbox, { patchFingerprint: identity.patchFingerprint, path: "tests/a.test.ts", patch: "+t\n", patchTokens: 1, status: "modified" }),
+  ];
+  const manifest = reviewEvidenceManifestSchema.parse({ schemaVersion: 1, baseSha: identity.baseSha, headSha, patchFingerprint: identity.patchFingerprint, entries });
+  await writeReviewEvidenceManifest(sandbox, manifest);
+  const file: LaneBundleFile = { schemaVersion: 1, coverage: { cursor: null, completedEntries: [0, 1] }, text: bundleText };
   await sandbox.writeTextFile({ path: laneBundlePath(identity.patchFingerprint), content: `${JSON.stringify(file)}\n` });
   const github = prepareExactHeadGitHubEvidence({ artifactsByRun: new Map(), checkRuns: [], headSha, observedAt: "2026-12-02T00:00:00.000Z", repositoryDatabaseId: 7, workflowRuns: [] });
   const ledger = assembleReviewEvidenceLedger({
@@ -40,16 +51,17 @@ async function prepared() {
     commonWork: commonWorkFixture(identity), github: github.evidence, identity, laneBundleDigest: laneBundleDigest(file), manifest, probes: [],
   });
   await writeReviewEvidenceLedger(sandbox, ledger);
-  return { raw, reads, files };
+  return { raw, reads, files, sandbox, manifest, ledger };
 }
 
-function context(sessionId: string, channel: "subagent" | "channel:github", store: Awaited<ReturnType<typeof prepared>>, memos: Map<string, unknown>, planKind: string | null = "full") {
+function context(sessionId: string, channel: "subagent" | "channel:github", store: Awaited<ReturnType<typeof prepared>>, memos: Map<string, unknown>, planKind: string | null = "full", route: Exclude<ReviewRoute, { role: "coordinator" }> = { role: "lane", axis: "engineering-quality", attempt: 0 }) {
   const auth = withTrustedReviewContext({ principalId: "p", principalType: "app", authenticator: "github", attributes: { installation_id: "1", repository: identity.repository, pull_request_number: "5" } }, {
     baseSha: identity.baseSha, headSha, patchFingerprint: identity.patchFingerprint, configSource: "", event: "pull_request",
     plan: planKind ? JSON.stringify({ kind: planKind }) : "", repositoryCreatedAt: 0, repositoryDatabaseId: 7, repositoryId: "R_test", reviewFiles: [],
   });
   return {
     channel: { kind: channel },
+    async messages() { return channel === "subagent" ? [{ role: "user" as const, content: routingEnvelope(route) }] : []; },
     session: { id: sessionId, auth: { current: auth, initiator: auth }, ...(channel === "subagent" ? { parent: { rootSessionId: "root-session", callId: "call" } } : {}) },
     async memo<T>(memoKey: unknown, fn: () => Promise<T>): Promise<T> {
       const id = JSON.stringify(memoKey);
@@ -60,18 +72,31 @@ function context(sessionId: string, channel: "subagent" | "channel:github", stor
   };
 }
 
-const evaluate = (ctx: ReturnType<typeof context>) =>
-  dynamicEvaluate(instructions)(ctx as unknown as DynamicContext) as Promise<{ content: string }>;
+const evaluate = (ctx: ReturnType<typeof context>) => contextStorage.run(new ContextContainer(), () =>
+  dynamicEvaluate(instructions)(ctx as unknown as DynamicContext) as Promise<{ content: string }>);
 const evidence = (ctx: ReturnType<typeof context>) => sharedLaneEvidence(ctx as unknown as Parameters<typeof sharedLaneEvidence>[0]);
 
 describe("child instructions carry the shared lane evidence", () => {
-  test("are byte-identical for every child of a review, whatever its role or session", async () => {
+  test("a lane and a warm child get byte-identical instructions, whatever their session or axis", async () => {
     process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY = key;
     const store = await prepared();
-    const contents = await Promise.all(["lane-a", "lane-b", "scout", "warm"].map(async (id) =>
-      (await evaluate(context(id, "subagent", store, new Map()))).content));
+    const contents = await Promise.all([
+      evaluate(context("lane-a", "subagent", store, new Map(), "full", { role: "lane", axis: "engineering-quality", attempt: 0 })),
+      evaluate(context("lane-b", "subagent", store, new Map(), "full", { role: "lane", axis: "test-health", attempt: 2 })),
+      evaluate(context("warm", "subagent", store, new Map(), "full", { role: "warm", axis: "deduplication", attempt: 0 })),
+    ].map(async (result) => (await result).content));
     expect(new Set(contents).size).toBe(1);
-    expect(contents[0]).toBe(`${reviewChildInstructions()}\n\n${bundleText}`);
+    expect(contents[0]).toBe(`${reviewLaneInstructions()}\n\n${bundleText}`);
+  });
+
+  test("scouts and revalidation children get the plain child policy without the bundle", async () => {
+    process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY = key;
+    const store = await prepared();
+    store.reads.length = 0;
+    for (const route of [{ role: "scout", attempt: 0 }, { role: "revalidation", attempt: 0 }] as const) {
+      expect((await evaluate(context("child", "subagent", store, new Map(), "full", route))).content).toBe(reviewChildInstructions());
+    }
+    expect(store.reads).toEqual([]);
   });
 
   test("the coordinator's instructions are unchanged and never read the bundle", async () => {
@@ -83,32 +108,79 @@ describe("child instructions carry the shared lane evidence", () => {
     expect(store.reads).toEqual([]);
   });
 
-  test("reads the sandbox once per review identity and saves the bundle in memo-sized parts", async () => {
+  test("a child session reads the bundle once, and saves it in parts under Eve's memo limits in UTF-8 JSON bytes", async () => {
     process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY = key;
     const store = await prepared();
     const memos = new Map<string, unknown>();
+    const bundlePath = laneBundlePath(identity.patchFingerprint);
     const first = await evaluate(context("lane-a", "subagent", store, memos));
+    expect(store.reads.filter((path) => path === bundlePath)).toHaveLength(1);
     const readsAfterFirst = store.reads.length;
     const second = await evaluate(context("lane-a", "subagent", store, memos));
     expect(second.content).toBe(first.content);
     expect(store.reads.length).toBe(readsAfterFirst);
-    expect(splitLaneBundle(bundleText).length).toBeGreaterThan(1);
-    for (const value of memos.values()) expect(JSON.stringify(value).length).toBeLessThan(1_000_000);
-    expect(splitLaneBundle(bundleText).join("")).toBe(bundleText);
-    expect(laneBundleMemoCharacters).toBeLessThan(500_000);
+    expect(memos.size).toBeGreaterThan(2);
+    for (const value of memos.values()) expect(Buffer.byteLength(JSON.stringify(value), "utf8")).toBeLessThan(1_000_000);
+    expect([...memos.values()].reduce((sum: number, value) => sum + Buffer.byteLength(JSON.stringify(value), "utf8"), 0)).toBeLessThan(4_000_000);
   });
 
-  test("a session outside a prepared full or delta review gets the child policy alone", async () => {
+  test("splits by serialized byte length, so escape-heavy and astral text stay under the cap and rejoin exactly", () => {
+    const text = `${"\u0001\"\\".repeat(60_000)}${"😀é".repeat(40_000)}\ud800`;
+    const parts = splitLaneBundle(text, 100_000);
+    expect(parts.join("")).toBe(text);
+    for (const part of parts) expect(Buffer.byteLength(JSON.stringify(part), "utf8")).toBeLessThanOrEqual(100_000);
+    expect(laneBundleMemoPartBytes).toBeLessThan(1_000_000);
+    expect(() => splitLaneBundle("\u0001".repeat(700_000))).toThrow("memo limit");
+  });
+
+  test("a session outside a prepared full or delta review gets the lane policy alone", async () => {
     process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY = key;
     const store = await prepared();
     expect(await evidence(context("lane-a", "subagent", store, new Map(), null))).toBeNull();
-    expect((await evaluate(context("lane-a", "subagent", store, new Map(), null))).content).toBe(reviewChildInstructions());
+    expect((await evaluate(context("lane-a", "subagent", store, new Map(), null))).content).toBe(reviewLaneInstructions());
   });
 
-  test("fails closed when a prepared review's bundle is missing or altered", async () => {
+  test.each(["missing", "altered"])("fails closed when a prepared review's bundle is %s", async (variant) => {
     process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY = key;
     const store = await prepared();
-    store.files.delete(laneBundlePath(identity.patchFingerprint));
+    const path = laneBundlePath(identity.patchFingerprint);
+    if (variant === "missing") store.files.delete(path);
+    else {
+      const sandbox = authenticatedEvidenceSandbox(store.raw, "root-session", key);
+      await sandbox.writeTextFile({ path, content: `${JSON.stringify({ schemaVersion: 1, coverage: { cursor: null, completedEntries: [] }, text: "<shared-review-evidence>other</shared-review-evidence>" })}\n` });
+    }
     await expect(evaluate(context("lane-a", "subagent", store, new Map()))).rejects.toThrow("bundle");
+  });
+});
+
+describe("workflow steps against the production sandbox reads", () => {
+  const stepContext = (store: Awaited<ReturnType<typeof prepared>>) => {
+    const ctx = context("root-session", "channel:github", store, new Map());
+    return { session: ctx.session, getSandbox: ctx.getSandbox } as unknown as Parameters<typeof laneCheckpointState>[0];
+  };
+
+  test("the checkpoint state is none, in-progress or complete as the sandbox holds it", async () => {
+    process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY = key;
+    const store = await prepared();
+    const ctx = stepContext(store);
+    expect(await laneCheckpointState(ctx, "engineering-quality")).toBe("none");
+    const checkpointIdentity = { baseSha: identity.baseSha, headSha, patchFingerprint: identity.patchFingerprint, evidenceDigest: store.ledger.digest };
+    await writeLaneCheckpoint(store.sandbox, checkpointIdentity, "engineering-quality", { ...checkpointContent("engineering-quality", true), reviewedEntries: [0, 1], remainingEntries: [] }, 2);
+    expect(await laneCheckpointState(ctx, "engineering-quality")).toBe("in-progress");
+    await writeLaneCheckpoint(store.sandbox, checkpointIdentity, "engineering-quality", { ...checkpointContent("engineering-quality"), reviewedEntries: [0, 1], remainingEntries: [] }, 2);
+    expect(await laneCheckpointState(ctx, "engineering-quality")).toBe("complete");
+    expect(await laneCheckpointState(ctx, "deduplication")).toBe("none");
+  });
+
+  test("a specialist lane's first message names the obligations of the entries its bundle delivers", async () => {
+    process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY = key;
+    const ctx = stepContext(await prepared());
+    expect(await specialistFirstAttemptContext(ctx, "engineering-quality")).toBe("");
+    const health = await specialistFirstAttemptContext(ctx, "test-health");
+    expect(health).toContain("frozen external contract");
+    expect(health).toContain('0 "src/a.ts": Implementation/dependency metadata');
+    expect(health).toContain('1 "tests/a.test.ts": Potential test or public contract source');
+    expect(health).not.toContain("candidate/mutant");
+    expect(await specialistFirstAttemptContext(ctx, "test-against-spec")).toContain("a requirement that needs execution is unverified");
   });
 });

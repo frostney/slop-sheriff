@@ -1,16 +1,21 @@
 import { defineDynamic } from "eve";
 import { defineInstructions } from "eve/instructions";
-import { reviewChildInstructions, reviewCoordinatorInstructions } from "../src/review/policy";
+import { currentReviewRoute } from "./lib/review-route";
+import { reviewChildInstructions, reviewCoordinatorInstructions, reviewLaneInstructions } from "../src/review/policy";
 import { sharedLaneEvidence } from "./lib/lane-evidence-instructions";
 
 export default defineDynamic(async (ctx) => {
   if (ctx.channel.kind !== "subagent") {
     return defineInstructions({ content: reviewCoordinatorInstructions() });
   }
-  // Every child of a review gets the same bytes: the child policy, then the
-  // review's shared evidence bundle. The dispatch message carries the child's
-  // task policy, so the tools and this prompt are one shared cached prefix.
+  // A lane and a warm child get the same bytes: the static lane policy, then the
+  // review's shared evidence bundle, so they share one cached prefix. A scout or
+  // revalidation child investigates on its own and gets the plain child policy.
+  // The dispatch message carries each child's task policy.
+  // Eve resolves the model first, which binds the route the messages carried.
+  const route = currentReviewRoute(ctx.channel.kind, await ctx.messages());
+  if (route.role !== "lane" && route.role !== "warm") return defineInstructions({ content: reviewChildInstructions() });
   const evidence = await sharedLaneEvidence(ctx);
-  const policy = reviewChildInstructions();
+  const policy = reviewLaneInstructions();
   return defineInstructions({ content: evidence === null ? policy : `${policy}\n\n${evidence}` });
 });

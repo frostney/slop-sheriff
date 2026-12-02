@@ -10,7 +10,7 @@ import {
   writeIncludedReviewEvidence,
   type ReviewEvidenceManifest,
 } from "../src/review/evidence-bundle";
-import { buildLaneBundle, laneBundleFileCharacters, readLaneBundle, writeLaneBundle, type LaneBundleRuntime } from "../src/review/lane-bundle";
+import { buildLaneBundle, laneBundleCharacters, readLaneBundle, writeLaneBundle, type LaneBundleRuntime } from "../src/review/lane-bundle";
 import { validateLaneCheckpointEvidenceProgress } from "../src/review/lane-checkpoint";
 import { isTestPath, resolveRelativeImports, selectRelatedFiles } from "../src/review/related-files";
 import { checkpointContent } from "./fixtures/eve-runtime-smoke/agent/lib/orchestration";
@@ -88,7 +88,7 @@ async function fixture(extra: Record<string, string> = {}) {
       : await writeIncludedReviewEvidence(runtime, { patchFingerprint: fingerprint, path, patch: `${patch}\n`, patchTokens: 1, status: "modified" }));
   }
   const manifest = reviewEvidenceManifestSchema.parse({ schemaVersion: 1, baseSha, headSha, patchFingerprint: fingerprint, entries });
-  return { root, runtime, manifest, store, cleanup: () => rm(root, { recursive: true, force: true }) };
+  return { root, runtime: Object.assign(runtime, { root }), manifest, store, cleanup: () => rm(root, { recursive: true, force: true }) };
 }
 
 const common = { commonWork: "w", gaps: [] };
@@ -125,10 +125,11 @@ describe("shared lane bundle", () => {
   });
 
   test("lists files beyond the context budget by path and never truncates one", async () => {
-    const huge = `export const huge = "${"x".repeat(laneBundleFileCharacters)}";\n`;
+    const huge = `export const huge = "${"x".repeat(laneBundleCharacters)}";\n`;
     const { runtime, manifest, cleanup } = await fixture({
       "src/huge.ts": huge,
-      "src/core.ts": 'import { helper } from "./helper";\nimport { huge } from "./huge";\nexport const core = helper() + huge;\n',
+      "src/zlast.ts": "export const last = 1;\n",
+      "src/core.ts": 'import { helper } from "./helper";\nimport { huge } from "./huge";\nimport { last } from "./zlast";\nexport const core = helper() + huge + last;\n',
     });
     try {
       const bundle = await buildLaneBundle(runtime, { manifest, common });
@@ -136,7 +137,7 @@ describe("shared lane bundle", () => {
       expect(bundle.file.text).toContain('<omitted-files>[{"path":"src/huge.ts","reason":"context-budget"}]</omitted-files>');
       expect(bundle.file.text).not.toContain("xxxxxxxxxx");
       // Smaller later files still fit.
-      expect(sectionPaths(bundle.file.text, "related-source-files")).toContain("src/helper.ts");
+      expect(sectionPaths(bundle.file.text, "related-source-files")).toEqual(expect.arrayContaining(["src/helper.ts", "src/zlast.ts"]));
     } finally { await cleanup(); }
   });
 
@@ -177,6 +178,20 @@ describe("shared lane bundle", () => {
     } finally { await cleanup(); }
   });
 
+  test("a first packet read whose recorded progress differs from the bundle's is rejected", async () => {
+    const { runtime, manifest, cleanup } = await fixture();
+    try {
+      const bundle = await buildLaneBundle(runtime, { manifest, common });
+      await writeLaneBundle(runtime, fingerprint, bundle.file);
+      // Progress that no packet receipt backs, as a forged or stale file would be.
+      await runtime.writeTextFile({
+        path: `/tmp/known-good-review/evidence/${fingerprint}/progress/engineering-quality.json`,
+        content: `${JSON.stringify({ cursor: { entryIndex: 2, characterOffset: 0 }, completedEntries: [0, 1] })}\n`,
+      });
+      await expect(readNextReviewEvidencePacket(runtime, manifest, "engineering-quality", "lane-session", 0)).rejects.toThrow("checkpoint-bound receipt");
+    } finally { await cleanup(); }
+  });
+
   test("a bundle that covers every entry leaves nothing to page and completes without a packet read", async () => {
     const { runtime, manifest, cleanup } = await fixture();
     try {
@@ -189,6 +204,50 @@ describe("shared lane bundle", () => {
       const packet = await readNextReviewEvidencePacket(runtime, manifest, "test-health", "lane-session", 0);
       expect(packet.entries).toEqual([]);
       expect(packet.nextCursor).toBeNull();
+    } finally { await cleanup(); }
+  });
+});
+
+describe("bundle budget and fail-closed reads", () => {
+  test("one total budget is charged for everything: packet, common evidence, wrappers and the omitted list", async () => {
+    const many = Object.fromEntries(Array.from({ length: 400 }, (_, index) => [`src/related/module-with-a-long-name-${index}.ts`, `export const value${index} = ${index};\n${"z".repeat(2_000)}\n`]));
+    const imports = Object.keys(many).map((path, index) => `import { value${index} } from "./${path.slice(4)}";`).join("\n");
+    const { runtime, manifest, cleanup } = await fixture({ ...many, "src/core.ts": `${imports}\nexport const core = 1;\n` });
+    try {
+      const bigCommon = { commonWork: "w".repeat(150_000) };
+      const bundle = await buildLaneBundle(runtime, { manifest, common: bigCommon });
+      expect(bundle.file.text.length).toBeLessThanOrEqual(laneBundleCharacters);
+      expect(bundle.omitted.length).toBeGreaterThan(0);
+      expect(bundle.omitted.every((entry) => entry.reason === "context-budget")).toBe(true);
+      const listed = JSON.parse(bundle.file.text.match(/<omitted-files>(.*)<\/omitted-files>/)![1]!) as { path: string }[];
+      expect(listed.map((entry) => entry.path)).toEqual(bundle.omitted.map((entry) => entry.path).sort());
+      // Priority: nothing from a later section is included while an earlier one is omitted.
+      await expect(buildLaneBundle(runtime, { manifest, common: { commonWork: "w".repeat(laneBundleCharacters) } })).rejects.toThrow("does not fit");
+    } finally { await cleanup(); }
+  });
+
+  test("a failed git read fails preparation instead of omitting the file", async () => {
+    const { runtime, manifest, cleanup } = await fixture();
+    try {
+      const failing: LaneBundleRuntime = { ...runtime, run: async (options) => options.command.includes("cat-file blob") ? { exitCode: 1, stdout: "", stderr: "boom" } : runtime.run(options) };
+      await expect(buildLaneBundle(failing, { manifest, common })).rejects.toThrow("Could not read repository files");
+    } finally { await cleanup(); }
+  });
+
+  test("a changed file that is not valid UTF-8 text is omitted with its own reason, including a truncated sequence", async () => {
+    const { runtime, manifest, cleanup } = await fixture();
+    try {
+      const patch = "+x\n";
+      const entry = await writeIncludedReviewEvidence(runtime, { patchFingerprint: fingerprint, path: "src/truncated.ts", patch, patchTokens: 1, status: "added" });
+      const withFile = reviewEvidenceManifestSchema.parse({ ...manifest, entries: [...manifest.entries, entry] });
+      // 41 F0 90 80 42 decodes to the same byte length with a replacement character.
+      await writeFile(join(runtime.root, "src/truncated.ts"), Buffer.from([0x41, 0xf0, 0x90, 0x80, 0x42]));
+      await git(runtime.root, "add", ".");
+      await git(runtime.root, "commit", "--quiet", "-m", "truncated");
+      const head = await git(runtime.root, "rev-parse", "HEAD");
+      const bundle = await buildLaneBundle(runtime, { manifest: { ...withFile, headSha: head }, common });
+      expect(bundle.omitted).toContainEqual({ path: "src/truncated.ts", reason: "not-utf8-text" });
+      expect(bundle.file.text).not.toContain("\uFFFD");
     } finally { await cleanup(); }
   });
 });
@@ -207,6 +266,11 @@ describe("related-file selection", () => {
     expect(resolveRelativeImports("pkg/x.py", "from .sub import leaf", exists(known))).toEqual(["pkg/sub/leaf.py"]);
     expect(resolveRelativeImports("pkg/sub/x.py", "from ..m import thing", exists(known))).toEqual(["pkg/m.py"]);
     expect(resolveRelativeImports("../outside.ts", 'import "../b"', exists(known))).toEqual([]);
+    // `from . import x` names only the module x, never the directory as a module.
+    expect(resolveRelativeImports("pkg/x.py", "from . import m", exists([...known, "pkg.py"]))).toEqual(["pkg/m.py"]);
+    expect(resolveRelativeImports("pkg/x.py", "from ... import m", exists(known))).toEqual([]);
+    // Only source files count: a JSON or stylesheet import is not related source.
+    expect(resolveRelativeImports("src/x.ts", 'import data from "./data.json"; import "./a.css";', exists([...known, "src/data.json", "src/a.css"]))).toEqual([]);
   });
 
   test("selects neighbours of changed source and tests that import them, with no count or size input", () => {

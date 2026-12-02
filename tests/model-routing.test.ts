@@ -203,30 +203,22 @@ describe("dynamic Eve model routing", () => {
     ).toThrow("Unknown review axis");
   });
 
-  test("a warm route uses its lane's model and chain, adds only the prewarm flag, and keeps the gateway options", () => {
+  test("a warm route uses its lane's model with no fallback models and no provider-specific options", () => {
     const warm = childMessage(routingEnvelope({ role: "warm", axis: "engineering-quality", attempt: 0 }));
     const lane = childMessage(routingEnvelope({ role: "lane", axis: "engineering-quality", attempt: 0 }));
     const warmed = selectRoutedModel({ attributes: { [routingAttribute]: config }, channelKind: "subagent", messages: warm });
     const laneSelection = selectRoutedModel({ attributes: { [routingAttribute]: config }, channelKind: "subagent", messages: lane });
     expect(warmed.model).toBe(laneSelection.model);
-    expect(warmed.modelOptions?.providerOptions.gateway).toEqual(laneSelection.modelOptions?.providerOptions.gateway);
-    expect(warmed.modelOptions?.providerOptions.openai).toEqual({ promptCacheOptions: { prewarm: true } });
-    expect(laneSelection.modelOptions?.providerOptions.openai).toBeUndefined();
-    // A model that cannot prewarm gets no OpenAI option.
-    const other = selectRoutedModel({
-      attributes: { [routingAttribute]: config },
-      channelKind: "subagent",
-      messages: childMessage(routingEnvelope({ role: "warm", axis: "deduplication", attempt: 0 })),
-    });
-    expect(other.model).toBe("moonshotai/kimi-k3");
-    expect(other.modelOptions?.providerOptions.openai).toBeUndefined();
+    expect(laneSelection.modelOptions?.providerOptions.gateway.models).toEqual(["anthropic/claude-opus-5"]);
+    expect(warmed.modelOptions).toEqual({ providerOptions: { gateway: { caching: "auto" } } });
+    expect(JSON.stringify(warmed)).not.toContain("prewarm");
     expect(() => selectRoutedModel({ attributes: null, channelKind: "subagent", messages: childMessage('<known-good-review-routing>{"role":"warm"}</known-good-review-routing>') })).toThrow("routing role must be");
   });
 
-  test("warms one axis per distinct prewarming lane model", () => {
+  test("warms one axis per distinct lane model", () => {
     expect(warmAxesForLanes(parseReviewConfig(null), reviewAxes)).toEqual(["deduplication"]);
-    expect(warmAxesForLanes(parseReviewConfig(config), reviewAxes)).toEqual(["claim-and-specification"]);
+    expect(warmAxesForLanes(parseReviewConfig(config), reviewAxes)).toEqual(["deduplication", "claim-and-specification"]);
     const split = parseReviewConfig("model: openai/gpt-5.6-sol\nagents:\n  deduplication: openai/gpt-6-luna\n  test-health: moonshotai/kimi-k3\n");
-    expect(warmAxesForLanes(split, reviewAxes)).toEqual(["deduplication", "claim-and-specification"]);
+    expect(warmAxesForLanes(split, reviewAxes)).toEqual(["deduplication", "claim-and-specification", "test-health"]);
   });
 });

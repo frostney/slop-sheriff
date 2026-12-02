@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { asSchema } from "ai";
 import { reviewOrchestrationPlan, verifyReviewLaneReceipt } from "../agent/lib/review-workflow";
 import { withTrustedReviewContext } from "../src/github/trusted-context";
@@ -50,7 +50,7 @@ describe("authored review protocol", () => {
     const run = complete.run();
     await tick();
     expect(complete.calls).toHaveLength(7);
-    expect(await run).toEqual({ complete: true, activeAxes: reviewAxes });
+    expect(await run).toEqual({ complete: true, activeAxes: reviewAxes, warm: { dispatched: 0, failed: 0 } });
     const exhausted = setup({ axes: reviewAxes, alwaysIncomplete: true });
     await expect(exhausted.run()).rejects.toThrow("Review dispatch budget exhausted");
     expect(exhausted.calls).toHaveLength(16);
@@ -91,7 +91,7 @@ describe("authored review protocol", () => {
     const result = fixture.run();
     await tick();
     expect(fixture.calls).toHaveLength(3);
-    expect(await result).toEqual({ complete: true, activeAxes });
+    expect(await result).toEqual({ complete: true, activeAxes, warm: { dispatched: 0, failed: 0 } });
     expect(fixture.calls.every((call) => call.message.includes("Immutable trusted prefix"))).toBe(true);
     expect(fixture.calls.map((call) => call.label)).toEqual(activeAxes.map((axis) => `lane ${axis} attempt 0`));
   });
@@ -116,18 +116,41 @@ describe("authored review protocol", () => {
     expect(fixture.calls).toHaveLength(2 + reviewAxes.length);
   });
 
-  test("warm children count against the sixteen-dispatch limit", async () => {
+  test("warm children sit outside the sixteen lane and scout dispatches", async () => {
     const fixture = setup({ alwaysIncomplete: true, warmAxes: ["engineering-quality"] });
     await expect(fixture.run()).rejects.toThrow("budget exhausted");
-    expect(fixture.calls).toHaveLength(16);
+    expect(fixture.calls).toHaveLength(17);
     expect(fixture.calls[0]?.label).toBe("warm engineering-quality");
+    expect(fixture.calls.filter((dispatch) => !dispatch.label.startsWith("warm"))).toHaveLength(16);
   });
 
-  test("warm failure fails the protocol before any lane starts", async () => {
+  test("a failed warm child is logged and the lanes start regardless", async () => {
+    const fixture = setup({ warmAxes: ["engineering-quality", "deduplication"] });
+    const warnings: string[] = [];
+    const warn = spyOn(console, "warn").mockImplementation((line: string) => { warnings.push(line); });
+    try {
+      const result = await orchestrateReview({ plan: fixture.plan,
+        call: async (dispatch) => { if (dispatch.label === "warm engineering-quality") { fixture.calls.push(dispatch); throw new Error("Review warm engineering-quality failed"); } return fixture.call(dispatch); },
+        checkpointState: async () => "none",
+        verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan: fixture.plan, secret }) });
+      expect(result.warm).toEqual({ dispatched: 2, failed: 1 });
+    } finally { warn.mockRestore(); }
+    expect(JSON.parse(warnings[0] ?? "{}")).toEqual({ event: "known-good-review.warm.failed", axis: "engineering-quality", error: "Review warm engineering-quality failed" });
+    expect(fixture.calls.filter((dispatch) => dispatch.label.startsWith("lane"))).toHaveLength(3);
+  });
+
+  test("warms nothing when every lane's checkpoint is already complete", async () => {
     const fixture = setup({ warmAxes: ["engineering-quality"] });
-    await expect(orchestrateReview({ plan: fixture.plan, call: async (dispatch) => { fixture.calls.push(dispatch); throw new Error("Review warm engineering-quality failed"); }, checkpointState: async () => "none",
-      verifyLane: async () => { throw new Error("unreachable"); } })).rejects.toThrow("warm engineering-quality failed");
-    expect(fixture.calls.map((dispatch) => dispatch.label)).toEqual(["warm engineering-quality"]);
+    for (const axis of activeAxes) await writeLaneCheckpoint(fixture.sandbox, identity, axis, checkpointContent(axis), 0);
+    expect((await fixture.run()).warm).toEqual({ dispatched: 0, failed: 0 });
+    expect(fixture.calls.some((dispatch) => dispatch.label.startsWith("warm"))).toBe(false);
+  });
+
+  test("a specialist lane's first message carries its entry obligations once", async () => {
+    const fixture = setup({ axes: ["test-health"] });
+    await orchestrateReview({ plan: fixture.plan, call: fixture.call, checkpointState: async () => "none", firstAttemptContext: async (axis) => `OBLIGATIONS ${axis}`,
+      verifyLane: async (raw, axis, attempt) => verifyReviewLaneReceipt({ raw, axis, attempt, invocationId: workflowCall, plan: fixture.plan, secret }) });
+    expect(fixture.calls[0]?.message).toContain("OBLIGATIONS test-health");
   });
 
   test("tells a lane its checkpoint state so it reads one only when it exists", async () => {

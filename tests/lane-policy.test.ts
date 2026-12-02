@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { laneCheckpointNotice, reviewChildInstructions, reviewCoordinatorInstructions, reviewTaskInstructions, warmTaskInstructions } from "../src/review/policy";
+import { laneCheckpointNotice, reviewChildInstructions, reviewCoordinatorInstructions, reviewLaneInstructions, reviewTaskInstructions, warmTaskInstructions } from "../src/review/policy";
 import { reviewAxes } from "../src/review/axes";
 
 describe("static lane policy", () => {
@@ -9,9 +9,11 @@ describe("static lane policy", () => {
     for (const axis of reviewAxes) {
       const policy = lane(axis);
       expect(policy).toContain("Your evidence is in your system prompt");
-      expect(policy).toContain("no shell, file or web tools");
+      expect(policy).toContain("no shell, file or web-fetch tool");
+      expect(policy).toContain("must not use web search or load skills");
       expect(policy).toContain("set staticOnly true on every candidate");
-      expect(policy).toContain("make your first tool call review_lane_checkpoint with operation write");
+      expect(policy).toContain("The checkpoint notice in this message sets that call");
+      expect(policy).toContain("a complete checkpoint when packet-coverage has no nextCursor, otherwise an in-progress one");
       expect(policy).toContain("prepared repository history");
       expect(policy).toContain("Request a scout only when a finding depends on a file the bundle lacks");
       expect(policy).toContain("write in-progress");
@@ -47,7 +49,24 @@ describe("static lane policy", () => {
     expect(laneCheckpointNotice("in-progress")).toContain("operation read first");
   });
 
-  test("the warm task asks for no output and no tool call", () => {
-    expect(warmTaskInstructions).toContain("Produce no output and call no tool");
+  test("the warm task asks for one word and no tool call", () => {
+    expect(warmTaskInstructions).toBe("Reply with the single word OK. Call no tool.");
+  });
+
+  test("lanes read no execution wording: the static system policy and lane texts never ask for probes or runs", () => {
+    const system = reviewLaneInstructions();
+    expect(system).toContain("This review is static");
+    expect(system).not.toContain("disposable local probes");
+    expect(system).not.toContain("run disposable");
+    expect(system).not.toContain("Distinguish executed evidence");
+    for (const axis of reviewAxes) {
+      const text = lane(axis);
+      for (const phrase of ["Load review-policy", "real entry point when feasible", "exact actions/results in probes", "Exercise every", "disposable"]) {
+        expect([axis, text.includes(phrase)]).toEqual([axis, false]);
+      }
+    }
+    // Scouts and revalidation keep the investigating policy.
+    expect(reviewChildInstructions()).toContain("disposable local probes");
+    expect(reviewChildInstructions()).not.toContain("review evidence below");
   });
 });
