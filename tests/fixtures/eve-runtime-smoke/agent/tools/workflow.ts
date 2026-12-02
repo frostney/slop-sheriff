@@ -24,7 +24,7 @@ export default defineWorkflowTool({
 });
 async function fixturePlan(ctx: WorkflowToolContext, context: string): Promise<ReviewOrchestrationPlan> {
   "use step";
-  return { ...identity, rootSessionId: ctx.session.id, activeAxes, warmAxes: [activeAxes[0]!], commonPrefix: `KGR-EVAL-AUTHORED-CHILD ${context}` };
+  return { ...identity, rootSessionId: ctx.session.id, activeAxes, warmGroups: [[...activeAxes]], commonPrefix: `KGR-EVAL-AUTHORED-CHILD ${context}` };
 }
 async function checkpointState(ctx: WorkflowToolContext, axis: ReviewAxis): Promise<LaneCheckpointState> {
   "use step";

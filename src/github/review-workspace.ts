@@ -1,4 +1,5 @@
 import { getToken } from "@vercel/connect";
+import { shellQuote } from "../review/shell";
 import type { SandboxNetworkPolicy } from "eve/sandbox";
 import { z } from "zod";
 import { githubAdapter, githubConnector } from "./chat-adapter";
@@ -54,10 +55,6 @@ const defaultDependencies: ReviewWorkspaceDependencies = {
       subject: { type: "app" },
     }),
 };
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
-}
 
 function gitCommand(argumentsSource: string): string {
   return [

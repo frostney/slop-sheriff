@@ -221,7 +221,7 @@ describe("bundle budget and fail-closed reads", () => {
       expect(bundle.omitted.every((entry) => entry.reason === "context-budget")).toBe(true);
       const listed = JSON.parse(bundle.file.text.match(/<omitted-files>(.*)<\/omitted-files>/)![1]!) as { path: string }[];
       expect(listed.map((entry) => entry.path)).toEqual(bundle.omitted.map((entry) => entry.path).sort());
-      // Priority: nothing from a later section is included while an earlier one is omitted.
+      // An oversized file is omitted, and a smaller later one may still fit (see the budget test above).
       await expect(buildLaneBundle(runtime, { manifest, common: { commonWork: "w".repeat(laneBundleCharacters) } })).rejects.toThrow("does not fit");
     } finally { await cleanup(); }
   });
@@ -231,6 +231,51 @@ describe("bundle budget and fail-closed reads", () => {
     try {
       const failing: LaneBundleRuntime = { ...runtime, run: async (options) => options.command.includes("cat-file blob") ? { exitCode: 1, stdout: "", stderr: "boom" } : runtime.run(options) };
       await expect(buildLaneBundle(failing, { manifest, common })).rejects.toThrow("Could not read repository files");
+    } finally { await cleanup(); }
+  });
+
+  test.each([
+    ["the tree listing fails", "ls-tree"],
+    ["the import search fails", "git grep"],
+  ])("fails preparation when %s", async (_name, marker) => {
+    const { runtime, manifest, cleanup } = await fixture();
+    try {
+      const failing: LaneBundleRuntime = { ...runtime, run: async (options) => options.command.includes(marker) ? { exitCode: 128, stdout: "", stderr: "fatal" } : runtime.run(options) };
+      await expect(buildLaneBundle(failing, { manifest, common })).rejects.toThrow("Could not read repository files");
+    } finally { await cleanup(); }
+  });
+
+  test("a blob whose bytes differ in length from the tree listing fails preparation", async () => {
+    const { runtime, manifest, cleanup } = await fixture();
+    try {
+      const short: LaneBundleRuntime = { ...runtime, run: async (options) => options.command.includes("cat-file blob") ? { exitCode: 0, stdout: Buffer.from("x").toString("base64"), stderr: "" } : runtime.run(options) };
+      await expect(buildLaneBundle(short, { manifest, common })).rejects.toThrow("Could not read repository files");
+    } finally { await cleanup(); }
+  });
+
+  test("a changed symlink is not a file: it is omitted as such and its target text never enters the bundle", async () => {
+    const { runtime, manifest, cleanup } = await fixture();
+    try {
+      await Bun.spawn(["ln", "-s", "../target-secret-path", join(runtime.root, "src/link.ts")]).exited;
+      await git(runtime.root, "add", ".");
+      await git(runtime.root, "commit", "--quiet", "-m", "link");
+      const head = await git(runtime.root, "rev-parse", "HEAD");
+      const entry = await writeIncludedReviewEvidence(runtime, { patchFingerprint: fingerprint, path: "src/link.ts", patch: "+link\n", patchTokens: 1, status: "added" });
+      const bundle = await buildLaneBundle(runtime, { manifest: { ...manifest, headSha: head, entries: [...manifest.entries, entry] }, common });
+      expect(bundle.omitted).toContainEqual({ path: "src/link.ts", reason: "not-a-file" });
+      expect(bundle.file.text).not.toContain("target-secret-path\n</file>");
+    } finally { await cleanup(); }
+  });
+
+  test("when even the omitted list does not fit, it names what fits and counts the rest", async () => {
+    const many = Object.fromEntries(Array.from({ length: 3_000 }, (_, index) => [`src/r/module-with-a-rather-long-name-number-${index}.ts`, "export const v = 1;\n"]));
+    const imports = Object.keys(many).map((path, index) => `import { v as v${index} } from "./${path.slice(4)}";`).join("\n");
+    const { runtime, manifest, cleanup } = await fixture({ ...many, "src/core.ts": `${imports}\nexport const core = 1;\n` });
+    try {
+      // A common block that leaves almost no room forces every related file out.
+      const bundle = await buildLaneBundle(runtime, { manifest, common: { commonWork: "w".repeat(laneBundleCharacters - 60_000) } });
+      expect(bundle.file.text.length).toBeLessThanOrEqual(laneBundleCharacters);
+      expect(bundle.file.text).toMatch(/"omittedFurther":\d+/);
     } finally { await cleanup(); }
   });
 
@@ -269,6 +314,9 @@ describe("related-file selection", () => {
     // `from . import x` names only the module x, never the directory as a module.
     expect(resolveRelativeImports("pkg/x.py", "from . import m", exists([...known, "pkg.py"]))).toEqual(["pkg/m.py"]);
     expect(resolveRelativeImports("pkg/x.py", "from ... import m", exists(known))).toEqual([]);
+    // A trailing comment is not a name, and `;`-joined statements are separate imports.
+    expect(resolveRelativeImports("pkg/x.py", "from . import n, m  # noqa: F401", exists(known))).toEqual(["pkg/m.py", "pkg/n/__init__.py"]);
+    expect(resolveRelativeImports("pkg/x.py", "from .m import a; from .sub import leaf", exists(known))).toEqual(["pkg/m.py", "pkg/sub/leaf.py"]);
     // Only source files count: a JSON or stylesheet import is not related source.
     expect(resolveRelativeImports("src/x.ts", 'import data from "./data.json"; import "./a.css";', exists([...known, "src/data.json", "src/a.css"]))).toEqual([]);
   });

@@ -14,6 +14,9 @@ import { coordinatorChannelKind } from "../../../../src/review/probe-window";
 import productionAgent from "../../../../agent/agent";
 import { windowProbe } from "./lib/workflow-window";
 
+// The warm child's request prefix, which every lane must match.
+let warmRequest: { tools: string[]; system: string } | undefined;
+
 const subagentRoutingMarker = "KGR-EVAL-SUBAGENT-ROUTING";
 const subagentChildMarker = "KGR-EVAL-SUBAGENT-CHILD";
 const workflowRoutingMarker = "KGR-EVAL-WORKFLOW-ROUTING";
@@ -30,8 +33,11 @@ function respond(request: MockModelRequest): MockModelResponse | string {
   // A warm child is reached by its route, not a scenario marker: its message is
   // the routing envelope and the one-word task, and its system prompt is the lane policy.
   if (prompt.includes('"role":"warm"')) {
-    if (!prompt.includes(warmTaskInstructions) || !system.includes(reviewLaneInstructions())) throw new Error("The warm child did not get the lane prefix and its one-word task");
-    return "OK";
+    if (!prompt.includes(warmTaskInstructions) || !system.includes(reviewLaneInstructions())) throw new Error("The warm child did not get the lane prefix and its task");
+    // What the prompt cache keys on: the tools and the system content a lane will send.
+    warmRequest = { tools: request.tools.map((tool) => tool.name).sort(), system };
+    const warm = parseSubagentRoute(request.userMessages.map((content) => ({ role: "user", content })));
+    return { toolCalls: [{ name: "eve__reply", input: { axis: warm.role === "warm" ? warm.axis : "engineering-quality", status: "incomplete", scoutRequests: [], checkpoint: "warm" } }] };
   }
 
   if (prompt.includes("KGR-EVAL-BUDGET-CHILD")) {
@@ -111,6 +117,9 @@ function respond(request: MockModelRequest): MockModelResponse | string {
     const route = parseSubagentRoute(request.userMessages.map((content) => ({ role: "user", content })));
     if (route.role === "scout") return { toolCalls: [{ name: "eve__reply", input: { request: "lookup", evidence: "found-symbol", limitations: [] } }] };
     if (route.role !== "lane") throw new Error("Invalid authored child route");
+    if (warmRequest && (JSON.stringify(warmRequest.tools) !== JSON.stringify(request.tools.map((tool) => tool.name).sort()) || warmRequest.system !== system)) {
+      throw new Error(`A lane's tools or system content differ from the warm child's: ${JSON.stringify([warmRequest.tools, request.tools.map((tool) => tool.name).sort()])}`);
+    }
     if (route.attempt === 1 && !prompt.includes("found-symbol")) throw new Error("Fresh continuation lost scout evidence");
     if (!hasToolResult(request, "fixture_checkpoint")) return { toolCalls: [{ name: "fixture_checkpoint", input: {} }] };
     const checkpointResult = request.toolResults.find((item) => item.name === "fixture_checkpoint");

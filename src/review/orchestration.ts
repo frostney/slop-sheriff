@@ -22,10 +22,10 @@ export type ScoutReceipt = z.infer<typeof scoutReceiptSchema>;
 export interface ReviewOrchestrationPlan {
   readonly activeAxes: readonly ReviewAxis[];
   /**
-   * One axis per distinct lane model, in lane order. Each model is warmed once,
-   * best effort, before the lanes start.
+   * The active axes grouped by the lane model they call, in lane order. Each
+   * group with a lane still to run is warmed once, best effort, before the lanes start.
    */
-  readonly warmAxes: readonly ReviewAxis[];
+  readonly warmGroups: readonly (readonly ReviewAxis[])[];
   readonly commonPrefix: string;
   readonly baseSha: string;
   readonly headSha: string;
@@ -36,7 +36,7 @@ export interface ReviewChildDispatch {
   /** Names the dispatch in errors: role, axis, attempt and scout request. */
   readonly label: string;
   readonly message: string;
-  /** Absent for a warm child, which returns nothing. */
+  /** The receipt schema, for a lane and a warm child alike: both get the same tool list. */
   readonly outputSchema?: Record<string, z.infer<ReturnType<typeof z.json>>>;
 }
 
@@ -58,17 +58,22 @@ export async function orchestrateReview(input: {
     if (++dispatchCount > reviewDispatchLimit) throw new Error("Review dispatch budget exhausted");
     return input.call({ label, message, outputSchema: z.record(z.string(), z.json()).parse(z.toJSONSchema(schema)) });
   };
-  if (input.plan.warmAxes.some((axis) => !axes.includes(axis))) throw new Error("Cache warming requires trusted lane axes");
+  if (input.plan.warmGroups.flat().some((axis) => !axes.includes(axis))) throw new Error("Cache warming requires trusted lane axes");
   const states = new Map(await Promise.all(axes.map(async (axis) => [axis, await input.checkpointState(axis)] as const)));
-  // The lanes share one cached prefix. A warm child sends it to a lane model
-  // with a one-word task, and the lanes start once every warm child has settled,
-  // so they read the cache instead of racing to write it. Warming is an
-  // optimization: it sits outside the sixteen lane and scout dispatches, a
-  // failure is logged, and the lanes start regardless. When every lane's
-  // checkpoint is complete the lanes only return attestations, so nothing warms.
-  const warmAxes = [...states.values()].every((state) => state === "complete") ? [] : input.plan.warmAxes;
+  // The lanes share one cached prefix. A warm child is sent exactly what a lane
+  // is sent (same tools, system prompt and bundle) and answers with the smallest
+  // receipt its schema accepts, which is discarded. The lanes start once every
+  // warm child has settled, so they read the cache instead of racing to write
+  // it. Warming is an optimization outside the sixteen lane and scout dispatches:
+  // a failure is logged and the lanes start regardless. A model whose lanes are
+  // all complete is not warmed: those lanes get no bundle.
+  const warmAxes = input.plan.warmGroups.flatMap((group) => {
+    const pending = group.find((axis) => states.get(axis) !== "complete");
+    return pending ? [pending] : [];
+  });
+  const receiptSchema = z.record(z.string(), z.json()).parse(z.toJSONSchema(laneReceiptSchema));
   const warmed = await Promise.allSettled(warmAxes.map((axis) =>
-    input.call({ label: `warm ${axis}`, message: `${routingEnvelope({ role: "warm", axis, attempt: 0 })}\n${warmTaskInstructions}` })));
+    input.call({ label: `warm ${axis}`, message: `${routingEnvelope({ role: "warm", axis, attempt: 0 })}\n${warmTaskInstructions}`, outputSchema: receiptSchema })));
   warmed.forEach((outcome, index) => {
     if (outcome.status === "rejected") {
       console.warn(JSON.stringify({ event: "known-good-review.warm.failed", axis: warmAxes[index], error: outcome.reason instanceof Error ? outcome.reason.message : "unknown" }));

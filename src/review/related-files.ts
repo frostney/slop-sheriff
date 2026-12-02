@@ -99,9 +99,11 @@ export function resolveRelativeImports(
       if (hit) resolved.add(hit);
     }
   } else if (language === "python") {
-    const match = pythonImportPattern.exec(line);
-    if (match) {
-      for (const candidate of pythonCandidates(from, match[1]?.length ?? 1, match[2] ?? "", match[3] ?? "")) {
+    // `;`-joined statements are separate imports; a trailing comment is not a name.
+    for (const statement of line.split(";")) {
+      const match = pythonImportPattern.exec(statement);
+      if (!match) continue;
+      for (const candidate of pythonCandidates(from, match[1]?.length ?? 1, match[2] ?? "", (match[3] ?? "").replace(/#.*$/, ""))) {
         if (exists(candidate)) resolved.add(candidate);
       }
     }
@@ -148,6 +150,5 @@ export function selectRelatedFiles(input: {
     if (input.changed.has(path) || !isTestPath(path)) continue;
     if (imported.some((target) => anchors.has(target))) tests.add(path);
   }
-  const byCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-  return { source: [...source].sort(byCodeUnits), tests: [...tests].sort(byCodeUnits) };
+  return { source: [...source].sort(), tests: [...tests].sort() };
 }

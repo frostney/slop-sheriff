@@ -9,7 +9,7 @@ import { assembleReviewEvidenceLedger, writeReviewEvidenceLedger } from "../src/
 import { prepareExactHeadGitHubEvidence } from "../src/review/github-evidence";
 import { capabilityPreflightSchema } from "../src/review/capability-preflight";
 import { laneBundleDigest, laneBundlePath, type LaneBundleFile } from "../src/review/evidence-bundle";
-import { reviewChildInstructions, reviewCoordinatorInstructions, reviewLaneInstructions } from "../src/review/policy";
+import { laneCheckpointNotice, reviewChildInstructions, reviewCoordinatorInstructions, reviewLaneInstructions } from "../src/review/policy";
 import { routingEnvelope, type ReviewRoute } from "../src/models/routing";
 import { ContextContainer, contextStorage } from "./fixtures/eve-context";
 import { checkpointContent } from "./fixtures/eve-runtime-smoke/agent/lib/orchestration";
@@ -54,14 +54,15 @@ async function prepared() {
   return { raw, reads, files, sandbox, manifest, ledger };
 }
 
-function context(sessionId: string, channel: "subagent" | "channel:github", store: Awaited<ReturnType<typeof prepared>>, memos: Map<string, unknown>, planKind: string | null = "full", route: Exclude<ReviewRoute, { role: "coordinator" }> = { role: "lane", axis: "engineering-quality", attempt: 0 }) {
-  const auth = withTrustedReviewContext({ principalId: "p", principalType: "app", authenticator: "github", attributes: { installation_id: "1", repository: identity.repository, pull_request_number: "5" } }, {
+function context(sessionId: string, channel: "subagent" | "channel:github", store: Awaited<ReturnType<typeof prepared>>, memos: Map<string, unknown>, planKind: string | null = "full", route: Exclude<ReviewRoute, { role: "coordinator" }> = { role: "lane", axis: "engineering-quality", attempt: 0 }, delegation = "") {
+  const base = { principalId: "p", principalType: "app" as const, authenticator: "github", attributes: { installation_id: "1", repository: identity.repository, pull_request_number: "5" } };
+  const auth = planKind === null ? base : withTrustedReviewContext(base, {
     baseSha: identity.baseSha, headSha, patchFingerprint: identity.patchFingerprint, configSource: "", event: "pull_request",
-    plan: planKind ? JSON.stringify({ kind: planKind }) : "", repositoryCreatedAt: 0, repositoryDatabaseId: 7, repositoryId: "R_test", reviewFiles: [],
+    plan: JSON.stringify({ kind: planKind }), repositoryCreatedAt: 0, repositoryDatabaseId: 7, repositoryId: "R_test", reviewFiles: [],
   });
   return {
     channel: { kind: channel },
-    async messages() { return channel === "subagent" ? [{ role: "user" as const, content: routingEnvelope(route) }] : []; },
+    async messages() { return channel === "subagent" ? [{ role: "user" as const, content: `${routingEnvelope(route)}\n${delegation}` }] : []; },
     session: { id: sessionId, auth: { current: auth, initiator: auth }, ...(channel === "subagent" ? { parent: { rootSessionId: "root-session", callId: "call" } } : {}) },
     async memo<T>(memoKey: unknown, fn: () => Promise<T>): Promise<T> {
       const id = JSON.stringify(memoKey);
@@ -87,6 +88,18 @@ describe("child instructions carry the shared lane evidence", () => {
     ].map(async (result) => (await result).content));
     expect(new Set(contents).size).toBe(1);
     expect(contents[0]).toBe(`${reviewLaneInstructions()}\n\n${bundleText}`);
+  });
+
+  test("a lane whose checkpoint is complete gets no bundle, and the others still do", async () => {
+    process.env.KNOWN_GOOD_REVIEW_EVIDENCE_KEY = key;
+    const store = await prepared();
+    const lane = { role: "lane", axis: "engineering-quality", attempt: 0 } as const;
+    store.reads.length = 0;
+    expect((await evaluate(context("lane-a", "subagent", store, new Map(), "full", lane, laneCheckpointNotice("complete")))).content).toBe(reviewLaneInstructions());
+    expect(store.reads).toEqual([]);
+    for (const state of ["none", "in-progress"] as const) {
+      expect((await evaluate(context("lane-b", "subagent", store, new Map(), "full", lane, laneCheckpointNotice(state)))).content).toBe(`${reviewLaneInstructions()}\n\n${bundleText}`);
+    }
   });
 
   test("scouts and revalidation children get the plain child policy without the bundle", async () => {
@@ -178,7 +191,7 @@ describe("workflow steps against the production sandbox reads", () => {
     expect(await specialistFirstAttemptContext(ctx, "engineering-quality")).toBe("");
     const health = await specialistFirstAttemptContext(ctx, "test-health");
     expect(health).toContain("frozen external contract");
-    expect(health).toContain('0 "src/a.ts": Implementation/dependency metadata');
+    expect(health).toContain('0 "src/a.ts": Patch and head text are in the bundle. Implementation/dependency metadata');
     expect(health).toContain('1 "tests/a.test.ts": Potential test or public contract source');
     expect(health).not.toContain("candidate/mutant");
     expect(await specialistFirstAttemptContext(ctx, "test-against-spec")).toContain("a requirement that needs execution is unverified");

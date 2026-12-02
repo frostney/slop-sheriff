@@ -1,7 +1,8 @@
 import { defineDynamic } from "eve";
 import { defineInstructions } from "eve/instructions";
 import { currentReviewRoute } from "./lib/review-route";
-import { reviewChildInstructions, reviewCoordinatorInstructions, reviewLaneInstructions } from "../src/review/policy";
+import { delegationText } from "../src/models/routing";
+import { laneCheckpointStateOf, reviewChildInstructions, reviewCoordinatorInstructions, reviewLaneInstructions } from "../src/review/policy";
 import { sharedLaneEvidence } from "./lib/lane-evidence-instructions";
 
 export default defineDynamic(async (ctx) => {
@@ -13,8 +14,13 @@ export default defineDynamic(async (ctx) => {
   // revalidation child investigates on its own and gets the plain child policy.
   // The dispatch message carries each child's task policy.
   // Eve resolves the model first, which binds the route the messages carried.
-  const route = currentReviewRoute(ctx.channel.kind, await ctx.messages());
+  const messages = await ctx.messages();
+  const route = currentReviewRoute(ctx.channel.kind, messages);
   if (route.role !== "lane" && route.role !== "warm") return defineInstructions({ content: reviewChildInstructions() });
+  // A lane whose checkpoint is complete only returns its attestation: no bundle.
+  if (route.role === "lane" && laneCheckpointStateOf(delegationText(messages)) === "complete") {
+    return defineInstructions({ content: reviewLaneInstructions() });
+  }
   const evidence = await sharedLaneEvidence(ctx);
   const policy = reviewLaneInstructions();
   return defineInstructions({ content: evidence === null ? policy : `${policy}\n\n${evidence}` });

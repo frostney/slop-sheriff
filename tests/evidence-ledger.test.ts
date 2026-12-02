@@ -385,9 +385,13 @@ describe("exact-head evidence replay", () => {
 
     const ledgerPath = reviewEvidenceLedgerPath(identity.patchFingerprint);
     await runtime.writeTextFile({ path: ledgerPath, content: JSON.stringify({ ...ledger, identity: { ...identity, executionRevision: "review-evidence-v2" } }) });
+    // A ledger of an older execution revision counts as absent: preparation starts again.
     await expect(prepareReviewEvidence(
-      runtime as unknown as VercelSandboxSession, trusted, [], preparation,
-    )).rejects.toThrow("review-evidence-v4");
+      runtime as unknown as VercelSandboxSession, trusted, [], {
+        ...preparation,
+        workspaceDependencies: { getMergeBase: async () => { throw new Error("prepared again"); }, getInstallationToken: async () => "token" },
+      },
+    )).rejects.toThrow("prepared again");
     await runtime.writeTextFile({
       path: ledgerPath,
       content: JSON.stringify({ ...ledger, digest: "9".repeat(64) }),

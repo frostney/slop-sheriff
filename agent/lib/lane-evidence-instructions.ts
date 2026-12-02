@@ -3,6 +3,7 @@ import { currentReviewEvidenceIdentity } from "./review-evidence";
 import { getReviewEvidenceSandbox } from "./evidence-sandbox";
 import type { ReviewEvidenceLedgerIdentity } from "../../src/review/evidence-ledger";
 import { readReviewEvidenceLedger } from "../../src/review/evidence-ledger";
+import { reviewContextAttributes } from "../../src/github/trusted-context";
 import { readLaneBundle } from "../../src/review/lane-bundle";
 
 /**
@@ -37,12 +38,10 @@ export function splitLaneBundle(text: string, partBytes = laneBundleMemoPartByte
 }
 
 function reviewIdentity(ctx: Pick<DynamicContext, "session">): ReviewEvidenceLedgerIdentity | null {
-  // A session without a trusted full or delta review has no prepared evidence.
-  try {
-    return currentReviewEvidenceIdentity(ctx.session.auth.current);
-  } catch {
-    return null;
-  }
+  // A session with no trusted review plan has no prepared evidence. A review
+  // whose context is broken fails, rather than running a lane without evidence.
+  if (typeof ctx.session.auth.current?.attributes[reviewContextAttributes.plan] !== "string") return null;
+  return currentReviewEvidenceIdentity(ctx.session.auth.current);
 }
 
 /**

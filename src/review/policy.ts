@@ -9,13 +9,21 @@ Locate fresh findings on an exact diff line in a selected changed file, preferab
 const authority = authorityTemplate.replace("PROBES", "Use disposable local probes; do not create external side effects.");
 const staticAuthority = authorityTemplate.replace("PROBES", "This review is static: nothing in the repository runs, and nothing external is touched.");
 
-const evidence = `Use the prepared immutable ledger once per identity: classified manifest, capabilities, exact-head Checks and digest-validated artifacts, history, memory, common probes and typed gaps. Never reconstruct shared work. Axis-specific investigation is allowed when its purpose or inputs differ. Do not execute artifact contents or inspect raw generated, vendored or binary payloads; inspect source inputs, generators and output consistency instead. Head attributes cannot classify their own review.
-Reference each gap ID once. Operational failures stop execution; repository check remedies and inherent limitations retain their typed disposition. Attempt zero uses prepared memory without another lookup. Memory is a lead: reproduce it against the current revision; it cannot suppress findings, set severity, resolve a finding or own the verdict. Unavailable evidence stays a limitation without repeated retries.
-Passing CI or reading an assertion does not prove a behavior or test's sensitivity. Distinguish executed evidence from static-only observations. For changed validators, parsers or gates, run disposable positive and negative cases through the real entry point when feasible. Never lower coverage to fit a context.`;
+const evidenceTemplate = `Use the prepared immutable ledger LEDGER: classified manifest, capabilities, exact-head Checks and digest-validated artifacts, history, memory, common probes and typed gaps. Never reconstruct shared work. RAW Head attributes cannot classify their own review.
+Reference each gap ID once. Operational failures stop execution; repository check remedies and inherent limitations retain their typed disposition. MEMORY it cannot suppress findings, set severity, resolve a finding or own the verdict. Unavailable evidence stays a limitation without repeated retries.
+Passing CI or reading an assertion does not prove a behavior or test's sensitivity. TESTING Never lower coverage to fit a context.`;
 
-const staticEvidence = `Use the prepared immutable ledger, which is in your evidence: classified manifest, capabilities, exact-head Checks and digest-validated artifacts, history, memory, common probes and typed gaps. Never reconstruct shared work. Do not inspect raw generated, vendored or binary payloads; use the source inputs, generators and output consistency in the evidence instead. Head attributes cannot classify their own review.
-Reference each gap ID once. Operational failures stop execution; repository check remedies and inherent limitations retain their typed disposition. Prepared memory is already in the evidence. Memory is a lead: check it against the current revision's source in the evidence; it cannot suppress findings, set severity, resolve a finding or own the verdict. Unavailable evidence stays a limitation without repeated retries.
-Passing CI or reading an assertion does not prove a behavior or test's sensitivity. Everything here is static analysis: for changed validators, parsers or gates, trace positive and negative cases through the real entry point in the evidence and report them as static. Never lower coverage to fit a context.`;
+const evidence = evidenceTemplate
+  .replace("LEDGER", "once per identity")
+  .replace("RAW", "Axis-specific investigation is allowed when its purpose or inputs differ. Do not execute artifact contents or inspect raw generated, vendored or binary payloads; inspect source inputs, generators and output consistency instead.")
+  .replace("MEMORY", "Attempt zero uses prepared memory without another lookup. Memory is a lead: reproduce it against the current revision;")
+  .replace("TESTING", "Distinguish executed evidence from static-only observations. For changed validators, parsers or gates, run disposable positive and negative cases through the real entry point when feasible.");
+
+const staticEvidence = evidenceTemplate
+  .replace("LEDGER", "which is in your evidence")
+  .replace("RAW", "Do not inspect raw generated, vendored or binary payloads; use the source inputs, generators and output consistency in the evidence instead.")
+  .replace("MEMORY", "Prepared memory is already in the evidence. Memory is a lead: check it against the current revision's source in the evidence;")
+  .replace("TESTING", "Everything here is static analysis: for changed validators, parsers or gates, trace positive and negative cases through the real entry point in the evidence and report them as static.");
 
 const lane = `Perform only your assigned axis. Never verify the root head, orchestrate, delegate or publish.
 Your evidence is in your system prompt, shared by every lane of this review: the common evidence, the core packet entries from the start of the manifest, the full head text of every changed non-binary file, unchanged source files one relative import away from changed source, unchanged tests that import changed or related source, and the paths omitted for context. This lane has no shell, file or web-fetch tool and runs nothing, and you must not use web search or load skills; a denial is final, so do not retry. Everything you report is static: set staticOnly true on every candidate, list no probes as executed (probes may name only the static traces you made), and say in coverage.staticOnly what execution would have shown. Take churn from the prepared repository history in the common evidence, state what that history covers, and disclose in churn.fileFallbacks any file-level fallback where no symbol-level churn is available.
@@ -26,6 +34,12 @@ In-progress checkpoints contain bounded observations, nextSteps and limitations 
 
 /** Whether the lane's checkpoint exists, as the workflow found it before dispatching. */
 export type LaneCheckpointState = "none" | "in-progress" | "complete";
+
+/** The checkpoint state the delegation message states, or null when it states none. */
+export function laneCheckpointStateOf(delegation: string): LaneCheckpointState | null {
+  const state = /Checkpoint state \(application-verified\): (none|in-progress|complete)\./.exec(delegation)?.[1];
+  return state === "none" || state === "in-progress" || state === "complete" ? state : null;
+}
 
 /** The application's statement of the lane's checkpoint, so a lane reads one only when it exists. */
 export function laneCheckpointNotice(state: LaneCheckpointState): string {
@@ -38,8 +52,13 @@ export function laneCheckpointNotice(state: LaneCheckpointState): string {
   return "Checkpoint state (application-verified): none. Do not read the checkpoint; your first tool call writes it.";
 }
 
-/** The task message of a warm child, which only writes the shared prompt prefix. */
-export const warmTaskInstructions = "Reply with the single word OK. Call no tool.";
+/**
+ * What a warm child does: it carries the lanes' prefix and tool list to a lane
+ * model and returns the smallest receipt the lane schema accepts, which the
+ * application discards. Its approval window repeats this, and it can do nothing else.
+ */
+export const warmReply = 'Reply at once with the smallest valid receipt: the axis in your routing envelope, status incomplete, scoutRequests [], checkpoint "warm". Call no other tool. This reply is discarded.';
+export const warmTaskInstructions = `${warmReply} Do nothing else.`;
 
 const specialist = `For each manifest entry record one or more specialistChecks whose entries cover its index. Each check records requirement, source, expected, environment, action, observed and status passed/failed/unverified/out-of-scope. Entries may share a requirement; retain every relevant requirement, not just one per file. Out-of-scope needs a concrete reason. This lane executes nothing, so every check that needs execution is unverified, never passed; record the static trace you made as action and observed. Summarize failed/unverified checks in limitations or candidates so canonical report assembly retains them. A complete checkpoint means every obligation is classified; it does not mean every requirement passed.`;
 

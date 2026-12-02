@@ -67,15 +67,18 @@ implementation or changes tests to make observed behavior pass. Engineering
 quality retains its existing test-value coverage; spec testing judges product
 behavior, while test health judges the independence and reliability of tests.
 
-Eve resolves the model before the instructions for every model call. Every
-child gets the one shared child policy as its system prompt, and the routed
-dispatch message carries its exact application-authored task policy. The
+Eve resolves the model before the instructions for every model call. A lane or
+warm child gets the static lane policy as its system prompt, and a scout or
+revalidation child the investigating child policy; the routed dispatch message
+carries each child's exact application-authored task policy. The
 dynamic model binds a child's route from the routing envelope in that message,
 for model routing, review windows and tools only. Coordinator procedure never
 enters a child's system context. The deterministic runtime smoke imports the
 production resolver and verifies this lifecycle against the native mock model.
 
 Specialist packets preserve every manifest index and its coverage obligation.
+(On a first attempt the entries the lane's bundle delivers are not repeated in a
+packet; the same obligations arrive in the lane's first message instead.)
 Spec packets include potential specification patches and implementation
 metadata; omitted patches never establish behavioral success. Writing packets
 omit known binary/lock payloads while retaining explicit classification work.
@@ -86,8 +89,9 @@ Every completed specialist report classifies all manifest entries with
 passed, failed, unverified or out-of-scope evidence. Failed and unverified
 results remain in canonical probes and limitations through deterministic
 assembly. Core packets still include the complete classified review scope.
-The sixteen-dispatch limit includes new lanes and continuations; exhaustion
-fails closed without reducing coverage or silently raising the limit.
+The sixteen-dispatch limit includes new lanes, continuations and scouts, not the
+best-effort warm children; exhaustion fails closed without reducing coverage or
+silently raising the limit.
 
 After the root revalidates the exact PR
 head, an Eve `call.settled` hook performs one application-owned preparation
@@ -111,8 +115,8 @@ application-owned evidence fails closed before lanes run.
 
 The same preparation phase writes one deterministic text bundle that every lane
 reads, and binds its SHA-256 in the ledger (execution revision
-`review-evidence-v4`; a ledger prepared under v3 fails closed and is prepared
-again). The bundle holds the common evidence and the core packet from the start
+`review-evidence-v4`; a ledger recorded under an older revision counts as absent
+and is prepared again). The bundle holds the common evidence and the core packet from the start
 of the manifest, the full head text of every changed non-binary file that is
 not generated or vendored, the unchanged non-test source files one relative
 import away from changed source (imported by it or importing it), and the
@@ -121,8 +125,9 @@ by import relationship alone, for JavaScript, TypeScript and Python; no file or
 line count ranks them. One total character budget, the packet's own, is charged
 for everything in the text (common evidence, packet, file wrappers and the
 omitted list) and filled in that order: packet, changed files, related source,
-related tests. A file that does not fit is listed by path as omitted and never
-truncated; a changed file that is not valid UTF-8 text is omitted the same way,
+related tests. A file that does not fit is listed by path as omitted (when even the list
+does not fit, it names what fits and counts the rest) and never truncated; a
+symlink is not a file here, and a changed file that is not valid UTF-8 text is omitted the same way,
 and an unreadable one fails preparation. The bundle also records which manifest
 entries it delivers, which is a lane's attempt-zero progress. Preparation runs
 in the credential-free sandbox like the rest of it.
@@ -145,15 +150,20 @@ The Gateway generation lookup records the actual model and provider that
 served the response, including when a fallback succeeded.
 
 Every active axis is a fresh invocation. When the workflow starts it dispatches
-one `warm` child for each distinct lane model, unless every lane's checkpoint is
-already complete. A warm child has its lane's model and options (without
-fallback models), the lanes' system prompt, and the one-word task "Reply with
-the single word OK"; it sends no output schema. Warming is best effort and
+one `warm` child for each distinct lane model that still has a lane to run. A
+warm child has its lane's model and options (without fallback models), the
+lanes' system prompt and bundle, and the lanes' receipt output schema, so Eve
+sends it the same tool list (the reply tool exists only with an output schema)
+and the request prefix matches. Its task is to return the smallest valid
+receipt at once, which the application discards and never treats as a lane
+receipt. A lane whose checkpoint is complete only returns its attestation and
+gets no bundle. Warming is best effort and
 outside the sixteen lane and scout dispatches: a failed warm child is logged and
 the lanes start regardless. Once every warm child has settled, every
 attempt-zero axis starts in one concurrent fan-out, and each lane reads the
-cache instead of racing to write it. The warm approval window denies every
-gated tool. No axis waits for claim-and-specification. Prepared repository
+cache instead of racing to write it. A warm child can only reply: its approval
+window denies every gated tool, so it is not given a timer. Provider web
+search and Eve's catalog tools stay ungated, as for lanes. No axis waits for claim-and-specification. Prepared repository
 memory is advisory evidence that each axis must revalidate against the current
 pull request.
 

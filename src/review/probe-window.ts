@@ -1,3 +1,4 @@
+import { warmReply } from "./policy";
 export const reviewLaneProbeSteps = 12;
 export const coordinatorReviewSteps = 16;
 
@@ -92,7 +93,7 @@ const closedWindows = {
       "assemble_review_report", "record_review_revalidation", "review_recovery",
     ]),
     reason: "This child only warms the shared prompt cache.",
-    requiredAction: "Reply with the single word OK and call no tool.",
+    requiredAction: warmReply,
   },
   "lane-static": {
     // A lane delegates nothing: a nested child would have the tools it lacks.

@@ -48,8 +48,8 @@ or act as a general-purpose GitHub assistant.
   exact-head Checks, artifact provenance, common probes, and each typed gap's
   owner and disposition. Every lane checkpoint records this digest.
 - **Shared lane bundle:** the one deterministic text, prepared with the
-  evidence ledger and bound to it by digest, that every child reads from its
-  system prompt: common evidence, the core packet's first entries, head text of
+  evidence ledger and bound to it by digest, that every lane and warm child
+  reads from its system prompt: common evidence, the core packet's first entries, head text of
   changed non-binary files, unchanged source one import hop away, unchanged tests
   importing them, and the omitted paths. The entries it delivers are a lane's
   attempt-zero progress.

@@ -1,4 +1,5 @@
-import { laneBundleDigest, laneBundlePath, type LaneBundleFile, type ReviewEvidenceManifest } from "../src/review/evidence-bundle";
+import { laneBundleDigest, type LaneBundleFile, type ReviewEvidenceManifest } from "../src/review/evidence-bundle";
+import { writeLaneBundle } from "../src/review/lane-bundle";
 
 /** Writes a bundle that delivers every manifest entry and returns its ledger digest. */
 export async function writeFixtureLaneBundle(
@@ -11,6 +12,6 @@ export async function writeFixtureLaneBundle(
     coverage: { cursor: null, completedEntries: manifest.entries.map((_, index) => index) },
     text,
   };
-  await runtime.writeTextFile({ path: laneBundlePath(manifest.patchFingerprint), content: `${JSON.stringify(file)}\n` });
+  await writeLaneBundle(runtime, manifest.patchFingerprint, file);
   return laneBundleDigest(file);
 }

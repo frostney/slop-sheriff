@@ -5,7 +5,6 @@ import {
   type ReviewEvidenceManifest,
 } from "./evidence-bundle";
 import type { ReviewAxis } from "./axes";
-import { readLaneBundle } from "./lane-bundle";
 import { readLaneCheckpoint, validateLaneCheckpointCoverage } from "./lane-checkpoint";
 import {
   readReviewEvidenceLedger,
@@ -32,8 +31,6 @@ export async function readLaneReviewEvidencePacket(
     manifest,
   });
   await validatePreparedArtifactArchives(sandbox, ledger);
-  // The bundle's digest is bound in the ledger; paging continues after the entries it delivered.
-  await readLaneBundle(sandbox, ledger);
   const checkpoint = await readLaneCheckpoint(
     sandbox,
     {
@@ -53,6 +50,8 @@ export async function readLaneReviewEvidencePacket(
     axis,
     sessionId,
     checkpoint?.revision ?? 0,
+    // The ledger binds the bundle; paging continues after the entries it delivered.
+    ledger.components.laneBundleDigest,
   );
   return {
     ledgerDigest: ledger.digest,

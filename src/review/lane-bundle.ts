@@ -8,6 +8,7 @@ import {
   type ReviewEvidenceManifest,
   type ReviewEvidenceSandbox,
 } from "./evidence-bundle";
+import { shellQuote } from "./shell";
 import type { ReviewEvidenceLedger } from "./evidence-ledger";
 import {
   isTestPath,
@@ -38,10 +39,6 @@ const readConcurrency = 8;
 /** Room kept for the omitted list's count marker when the packet fills the budget. */
 const omittedListReserve = 1_000;
 
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
-}
-
 async function git(runtime: LaneBundleRuntime, command: string, accepted: readonly number[] = [0]): Promise<string> {
   const result = await runtime.run({ command: `cd /workspace && ${command}` });
   if (!accepted.includes(result.exitCode)) throw new Error("Could not read repository files for the shared lane bundle");
@@ -56,7 +53,8 @@ async function listTree(runtime: LaneBundleRuntime, headSha: string): Promise<Ma
     const tab = record.indexOf("\t");
     if (tab < 0) continue;
     const type = record.slice(0, tab).trim().split(/\s+/);
-    if (type[1] !== "blob") continue;
+    // Regular files only: a symlink's blob is a path, not the file's text.
+    if (type[1] !== "blob" || type[0] === "120000") continue;
     files.set(record.slice(tab + 1), Number.parseInt(type[3] ?? "", 10) || 0);
   }
   return files;
@@ -99,8 +97,6 @@ async function readBlobAtHead(runtime: LaneBundleRuntime, headSha: string, path:
 function fileBlock(path: string, text: string): string {
   return `<file path=${JSON.stringify(path)}>\n${text}\n</file>`;
 }
-
-const byCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 export interface LaneBundle {
   readonly file: LaneBundleFile;
@@ -151,7 +147,7 @@ export async function buildLaneBundle(
   const imports = new Map<string, string[]>();
   for (const [path, lines] of importLines) {
     const resolved = new Set(lines.flatMap((line) => resolveRelativeImports(path, line, exists)));
-    if (resolved.size > 0) imports.set(path, [...resolved].sort(byCodeUnits));
+    if (resolved.size > 0) imports.set(path, [...resolved].sort());
   }
   const changedSource = manifest.entries
     .filter((entry) => entry.kind === "included" && !isTestPath(entry.path))
@@ -214,7 +210,7 @@ export async function buildLaneBundle(
     return `<${tag}>\n${files.join("\n")}${files.length > 0 ? "\n" : ""}</${tag}>`;
   });
 
-  const sorted = [...omitted].sort((x, y) => byCodeUnits(x.path, y.path));
+  const sorted = [...omitted].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
   const head = [preamble, commonText, packetText, coverageOf(coverage.completedEntries, coverage.cursor), ...blocks, selection];
   const tail = "</shared-review-evidence>";
   // The omitted list takes what is left. When that is too little it names as many

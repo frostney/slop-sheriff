@@ -49,8 +49,10 @@ describe("static lane policy", () => {
     expect(laneCheckpointNotice("in-progress")).toContain("operation read first");
   });
 
-  test("the warm task asks for one word and no tool call", () => {
-    expect(warmTaskInstructions).toBe("Reply with the single word OK. Call no tool.");
+  test("the warm task asks for the smallest valid lane receipt and nothing else", () => {
+    expect(warmTaskInstructions).toContain("smallest valid receipt");
+    expect(warmTaskInstructions).toContain("Call no other tool");
+    expect(warmTaskInstructions).toContain("discarded");
   });
 
   test("lanes read no execution wording: the static system policy and lane texts never ask for probes or runs", () => {

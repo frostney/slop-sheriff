@@ -8,7 +8,8 @@ import {
   routingAttribute,
   routingEnvelope,
   selectRoutedModel,
-  warmAxesForLanes,
+  laneModelGroups,
+  routeFallbacks,
 } from "../src/models/routing";
 import { parseReviewConfig } from "../src/config/review-config";
 import { reviewAxes } from "../src/review/axes";
@@ -215,10 +216,15 @@ describe("dynamic Eve model routing", () => {
     expect(() => selectRoutedModel({ attributes: null, channelKind: "subagent", messages: childMessage('<known-good-review-routing>{"role":"warm"}</known-good-review-routing>') })).toThrow("routing role must be");
   });
 
-  test("warms one axis per distinct lane model", () => {
-    expect(warmAxesForLanes(parseReviewConfig(null), reviewAxes)).toEqual(["deduplication"]);
-    expect(warmAxesForLanes(parseReviewConfig(config), reviewAxes)).toEqual(["deduplication", "claim-and-specification"]);
+  test("groups lane axes by the model they call", () => {
+    expect(laneModelGroups(parseReviewConfig(null), reviewAxes)).toEqual([[...reviewAxes]]);
+    expect(laneModelGroups(parseReviewConfig(config), reviewAxes)).toEqual([["deduplication"], reviewAxes.filter((axis) => axis !== "deduplication")]);
     const split = parseReviewConfig("model: openai/gpt-5.6-sol\nagents:\n  deduplication: openai/gpt-6-luna\n  test-health: moonshotai/kimi-k3\n");
-    expect(warmAxesForLanes(split, reviewAxes)).toEqual(["deduplication", "claim-and-specification", "test-health"]);
+    expect(laneModelGroups(split, reviewAxes)).toEqual([["deduplication"], ["claim-and-specification", "engineering-quality", "discoverability", "test-against-spec", "writing-quality"], ["test-health"]]);
+  });
+
+  test("a warm route reports no fallback models", () => {
+    expect(routeFallbacks(["a/one", "b/two"], { role: "warm", axis: "deduplication", attempt: 0 })).toEqual([]);
+    expect(routeFallbacks(["a/one", "b/two"], { role: "lane", axis: "deduplication", attempt: 0 })).toEqual(["b/two"]);
   });
 });

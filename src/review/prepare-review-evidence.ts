@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { shellQuote } from "./shell";
 import type { VercelSandboxSession } from "eve/sandbox/vercel";
 import { Tiktoken } from "js-tiktoken/lite";
 import o200kBase from "js-tiktoken/ranks/o200k_base";
@@ -72,10 +73,6 @@ export function countPatchTokens(text: string): number {
   patchEncoder ??= new Tiktoken(o200kBase);
   // Repository text is ordinary data even when it spells a model delimiter.
   return patchEncoder.encode(text, [], []).length;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 function attributeValue(output: string, attribute: string): string | null {
@@ -167,6 +164,13 @@ async function preparedLedger(
     path: reviewEvidenceLedgerPath(identity.patchFingerprint),
   });
   if (ledgerSource === null) return null;
+  // A ledger prepared under another execution revision is absent: prepare it again.
+  try {
+    const recorded = (JSON.parse(ledgerSource) as { identity?: { executionRevision?: unknown } }).identity?.executionRevision;
+    if (recorded !== identity.executionRevision) return null;
+  } catch {
+    // An unreadable ledger is not an older one; the read below fails closed.
+  }
   const ledger = await readReviewEvidenceLedger(sandbox, identity);
   const manifest = await readReviewEvidenceManifest(sandbox, identity);
   if (!matchesPreparedScope(manifest, files)) {

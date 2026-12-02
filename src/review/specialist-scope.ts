@@ -51,7 +51,10 @@ export function specialistEntryObligations(
     const scope = entry ? specialistEntryScope(axis, entry.path) : null;
     if (!entry || !scope) continue;
     obligation = scope.obligation;
-    const reason = entry.classification ? `Trusted-base classification: ${entry.classification.join(", ")}` : scope.reason;
+    // The bundle delivers every included patch, so "patch omitted" reasons do not apply.
+    const reason = entry.classification
+      ? `Trusted-base classification: ${entry.classification.join(", ")}`
+      : scope.includePatch ? scope.reason : `Patch and head text are in the bundle. ${scope.reason}`;
     lines.push(`${index} ${JSON.stringify(entry.path)}: ${reason}`);
   }
   if (obligation === null) return "";
