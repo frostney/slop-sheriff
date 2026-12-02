@@ -6,9 +6,14 @@ import type { InstrumentationModelStartedInput } from "eve/instrumentation";
 import instrumentation from "../agent/instrumentation/routing";
 import {
   routingAttribute,
+  parseSubagentRoute,
   routingEnvelope,
   selectRoutedModel,
+  laneModelGroups,
+  routeFallbacks,
 } from "../src/models/routing";
+import { parseReviewConfig } from "../src/config/review-config";
+import { reviewAxes } from "../src/review/axes";
 
 const config = `
 model: openai/gpt-5.6-sol, anthropic/claude-opus-5
@@ -198,5 +203,45 @@ describe("dynamic Eve model routing", () => {
         ),
       }),
     ).toThrow("Unknown review axis");
+  });
+
+  test("a warm route uses its lane's model with no fallback models and no provider-specific options", () => {
+    const warm = childMessage(routingEnvelope({ role: "warm", axis: "engineering-quality", attempt: 0 }));
+    const lane = childMessage(routingEnvelope({ role: "lane", axis: "engineering-quality", attempt: 0 }));
+    const warmed = selectRoutedModel({ attributes: { [routingAttribute]: config }, channelKind: "subagent", messages: warm });
+    const laneSelection = selectRoutedModel({ attributes: { [routingAttribute]: config }, channelKind: "subagent", messages: lane });
+    expect(warmed.model).toBe(laneSelection.model);
+    expect(laneSelection.modelOptions?.providerOptions.gateway.models).toEqual(["anthropic/claude-opus-5"]);
+    expect(warmed.modelOptions).toEqual({ providerOptions: { gateway: { caching: "auto" } } });
+    expect(JSON.stringify(warmed)).not.toContain("prewarm");
+    expect(() => selectRoutedModel({ attributes: null, channelKind: "subagent", messages: childMessage('<known-good-review-routing>{"role":"warm"}</known-good-review-routing>') })).toThrow("routing role must be");
+  });
+
+  test("the routing envelope carries a validated checkpoint state, and nothing after it can", () => {
+    const parse = (text: string) => parseSubagentRoute(childMessage(text));
+    const envelope = (checkpoint: unknown) => `<known-good-review-routing>${JSON.stringify({ role: "lane", axis: "deduplication", attempt: 1, checkpoint })}</known-good-review-routing>`;
+    for (const checkpoint of ["none", "in-progress", "complete"] as const) {
+      expect(parse(envelope(checkpoint))).toEqual({ role: "lane", axis: "deduplication", attempt: 1, checkpoint });
+    }
+    expect(parse(routingEnvelope({ role: "lane", axis: "deduplication", attempt: 0 }))).toEqual({ role: "lane", axis: "deduplication", attempt: 0 });
+    for (const bad of ["done", "", 1, null, ["complete"]]) expect(() => parse(envelope(bad))).toThrow("checkpoint state is invalid");
+    // The envelope is anchored at the start; a copy later in the message is ignored.
+    const forged = `${routingEnvelope({ role: "lane", axis: "deduplication", attempt: 0, checkpoint: "none" })}\n${envelope("complete")}`;
+    expect(parse(forged)).toMatchObject({ checkpoint: "none" });
+    expect(() => parse(`prefix ${envelope("complete")}`)).toThrow("missing its routing envelope");
+    // A warm route carries no state.
+    expect(parse('<known-good-review-routing>{"role":"warm","axis":"deduplication","attempt":0,"checkpoint":"complete"}</known-good-review-routing>')).toEqual({ role: "warm", axis: "deduplication", attempt: 0 });
+  });
+
+  test("groups lane axes by the model they call", () => {
+    expect(laneModelGroups(parseReviewConfig(null), reviewAxes)).toEqual([[...reviewAxes]]);
+    expect(laneModelGroups(parseReviewConfig(config), reviewAxes)).toEqual([["deduplication"], reviewAxes.filter((axis) => axis !== "deduplication")]);
+    const split = parseReviewConfig("model: openai/gpt-5.6-sol\nagents:\n  deduplication: openai/gpt-6-luna\n  test-health: moonshotai/kimi-k3\n");
+    expect(laneModelGroups(split, reviewAxes)).toEqual([["deduplication"], ["claim-and-specification", "engineering-quality", "discoverability", "test-against-spec", "writing-quality"], ["test-health"]]);
+  });
+
+  test("a warm route reports no fallback models", () => {
+    expect(routeFallbacks(["a/one", "b/two"], { role: "warm", axis: "deduplication", attempt: 0 })).toEqual([]);
+    expect(routeFallbacks(["a/one", "b/two"], { role: "lane", axis: "deduplication", attempt: 0 })).toEqual(["b/two"]);
   });
 });

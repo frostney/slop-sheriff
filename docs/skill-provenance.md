@@ -8,7 +8,7 @@ CLI's content-hash algorithm. Runtime review policy is authored locally.
 
 `agent/instructions.ts` selects the locally authored role policy from
 `src/review/policy.ts`. The optional `agent/skills/review-policy/` guide
-provides deeper investigation prompts. Application code owns axes, scoped
+provides deeper investigation prompts for scouts, revalidation and the coordinator; static lanes are never pointed at it. Application code owns axes, scoped
 evidence delivery, signed checkpoints, orchestration, recovery and publication.
 No runtime policy is installed or refreshed from known-good-route.
 

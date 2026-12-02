@@ -6,7 +6,11 @@ license: Unlicense OR MIT
 
 # Slop Sheriff investigation guide
 
-This locally authored procedure adds investigation prompts to the assigned
+This locally authored procedure adds investigation prompts for scouts,
+revalidation children and the coordinator. A static review lane runs nothing
+and never loads it.
+
+It adds investigation prompts to the assigned
 role. It does not authorize remediation, broader finding scope or publication.
 Use the immutable prepared evidence and typed checkpoint protocol from the
 standing instructions. Do not repeat completed shared work.

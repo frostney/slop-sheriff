@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { shellQuote } from "./shell";
 import { z } from "zod";
 import { reviewEvidenceDirectory, type ReviewEvidenceIdentity } from "./evidence-bundle";
 
@@ -93,10 +94,6 @@ interface CapabilityPreflightSandbox extends CapabilityPreflightReader {
     readonly content: string;
     readonly path: string;
   }): PromiseLike<void>;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 export function capabilityPreflightPath(patchFingerprint: string): string {

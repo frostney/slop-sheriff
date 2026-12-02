@@ -124,6 +124,25 @@ describe("specialist evidence obligations", () => {
     expect(schema).toHaveProperty("properties.checkpoint.anyOf.0.properties.completedReport.anyOf.0.properties.specialistChecks.anyOf.0.items.properties.status.enum", ["passed", "failed", "unverified", "out-of-scope"]);
   });
 
+  test("an all-static lane report, with no executed probes, assembles into a canonical report", () => {
+    const finding = (title: string) => ({
+      category: "QUALITY" as const, severity: "IMPORTANT" as const, title, location: { path: "src/main.ts", line: 1, symbol: null },
+      evidence: ["Static trace of the changed validator in the bundle."], impact: "Invalid input reaches state.", impactSummary: "Invalid input reaches state.",
+      remedy: "Reject it at the boundary.", staticOnly: true, churn: null,
+    });
+    const draft: ReviewReportDraft = {
+      scope: { claim: "CLI validation", dirtyState: "clean" },
+      coverage: { staticOnly: ["No execution in a static lane"], unreached: [] },
+      churn: { window: "Prepared history", symbolCoverage: [], fileFallbacks: ["File-level history only"] },
+      probes: [], freshFindings: [finding("Validator accepts empty input"), finding("Validator drops the error path")], verifiedClaims: [], limitations: [],
+    };
+    const assembled = assembleCanonicalReviewReport({ draft, generatedAt: "2026-12-02T00:00:00.000Z", priorReport: null, state: beginReportAssembly({ executionRevision: "review-report-v2", repositoryId: "R_fixture", pullRequest: 1, ...identity, planKind: "full", baselineHead: null, reviewPaths: ["src/main.ts"], activeAxes: ["engineering-quality"], selectedFindingIds: [] }) });
+    expect(assembled.report?.findings).toHaveLength(2);
+    expect(assembled.report?.findings.every((entry) => entry.staticOnly)).toBe(true);
+    expect(assembled.report?.probes).toEqual([]);
+    expect(assembled.report?.coverage.staticOnly).toEqual(["No execution in a static lane"]);
+  });
+
   test("all specialist outcomes reach canonical report assembly without coordinator restatement", () => {
     const draft: ReviewReportDraft = { scope: { claim: "CLI validation", dirtyState: "clean" }, coverage: { staticOnly: [], unreached: [] }, churn: { window: "90 days", symbolCoverage: [], fileFallbacks: [] }, probes: [], freshFindings: [], verifiedClaims: [], limitations: [] };
     const completed = checkpointContent("test-against-spec").completedReport;
@@ -155,11 +174,13 @@ test("role-specific policies retain review authority without handing lanes coord
   }
   expect(coordinator).toContain("Call workflow once");
   for (const policy of [child, spec, writing, health]) expect(policy).not.toContain("Call workflow once");
-  expect(spec).toContain("Source, unit tests, mocks, snapshots and patches cannot establish behavioral success");
+  expect(spec).toContain("source, tests, mocks, snapshots and patches cannot establish behavioral success");
+  expect(spec).toContain("Judge a test by what it asserts, never by its name or comments");
+  expect(health).toContain("Judge each test by its assertions, never by its name or comments");
   expect(spec).toContain("absent/conflicting specification is unverified");
   expect(writing).toContain("Do not claim AI authorship");
   expect(writing).toContain("exact economical rewrite");
-  expect(health).toContain("Freeze these expectations before running the candidate");
+  expect(health).toContain("Freeze these expectations before judging the tests against the implementation");
   expect(health).toContain("tolerate behavior-preserving refactors");
   expect(health).toContain("Never derive expected values from the implementation");
   expect(health).toContain("Do not infer when or by whom tests were written");

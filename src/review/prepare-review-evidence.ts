@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { shellQuote } from "./shell";
 import type { VercelSandboxSession } from "eve/sandbox/vercel";
 import { Tiktoken } from "js-tiktoken/lite";
 import o200kBase from "js-tiktoken/ranks/o200k_base";
@@ -16,6 +17,7 @@ import {
   assembleReviewEvidenceLedger,
   prepareCommonProbe,
   readReviewEvidenceLedger,
+  reviewEvidenceGaps,
   reviewEvidenceLedgerPath,
   validatePreparedArtifactArchives,
   validateReviewEvidenceLedgerComponents,
@@ -35,6 +37,7 @@ import {
   writeIncludedReviewEvidence,
   writeReviewEvidenceManifest,
 } from "./evidence-bundle";
+import { buildLaneBundle, readLaneBundle, writeLaneBundle } from "./lane-bundle";
 import type { PreparedGitHubEvidence } from "./github-evidence";
 import {
   commonHistorySchema,
@@ -70,10 +73,6 @@ export function countPatchTokens(text: string): number {
   patchEncoder ??= new Tiktoken(o200kBase);
   // Repository text is ordinary data even when it spells a model delimiter.
   return patchEncoder.encode(text, [], []).length;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 function attributeValue(output: string, attribute: string): string | null {
@@ -165,6 +164,13 @@ async function preparedLedger(
     path: reviewEvidenceLedgerPath(identity.patchFingerprint),
   });
   if (ledgerSource === null) return null;
+  // A ledger prepared under another execution revision is absent: prepare it again.
+  try {
+    const recorded = (JSON.parse(ledgerSource) as { identity?: { executionRevision?: unknown } }).identity?.executionRevision;
+    if (recorded !== identity.executionRevision) return null;
+  } catch {
+    // An unreadable ledger is not an older one; the read below fails closed.
+  }
   const ledger = await readReviewEvidenceLedger(sandbox, identity);
   const manifest = await readReviewEvidenceManifest(sandbox, identity);
   if (!matchesPreparedScope(manifest, files)) {
@@ -184,6 +190,7 @@ async function preparedLedger(
     manifest,
   });
   await validatePreparedArtifactArchives(sandbox, ledger);
+  await readLaneBundle(sandbox, ledger);
   return ledger;
 }
 
@@ -209,7 +216,7 @@ export async function prepareReviewEvidence(
   }
   const files = reviewFileScopeSchema.parse(inputFiles);
   const identity: ReviewEvidenceLedgerIdentity = {
-    executionRevision: "review-evidence-v3",
+    executionRevision: "review-evidence-v4",
     repositoryId: trusted.repositoryId,
     repositoryDatabaseId: trusted.repositoryDatabaseId,
     repository: trusted.repository,
@@ -408,11 +415,24 @@ export async function prepareReviewEvidence(
     history: preparedHistory.history,
     memory: preparedMemory.memory,
   });
+  // The core lane packet's common evidence, which the shared bundle carries.
+  const bundle = await buildLaneBundle(sandbox, {
+    manifest,
+    common: {
+      commonWork,
+      github: preparedGitHub.evidence,
+      probes,
+      gaps: reviewEvidenceGaps(preparedGitHub.evidence, probes),
+      capabilityPreflight: capabilities.preflight,
+    },
+  });
+  await writeLaneBundle(sandbox, trusted.patchFingerprint, bundle.file);
   const ledger = assembleReviewEvidenceLedger({
     capabilities: capabilities.preflight,
     commonWork,
     github: preparedGitHub.evidence,
     identity,
+    laneBundleDigest: bundle.digest,
     manifest,
     probes,
   });
@@ -423,6 +443,9 @@ export async function prepareReviewEvidence(
       digest: ledger.digest,
       commonWorkIds: ledger.commonWork.records.map((record) => record.id),
       gaps: ledger.gaps.map((gap) => gap.id),
+      laneBundleDigest: bundle.digest,
+      laneBundleOmitted: bundle.omitted,
+      laneBundleReviewedEntries: bundle.file.coverage.completedEntries.length,
     }),
   );
   return ledger;

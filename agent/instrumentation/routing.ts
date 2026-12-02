@@ -3,6 +3,7 @@ import { reviewRouteState } from "../lib/review-route";
 import { parseReviewConfig } from "../../src/config/review-config";
 import {
   chainForRoute,
+  routeFallbacks,
   parseSubagentRoute,
   routingAttribute,
   type ReviewRoute,
@@ -23,9 +24,9 @@ export default otelIntegration({
     const chain = chainForRoute(config, route);
     return {
       "review.role": route.role,
-      "review.axis": route.role === "lane" ? route.axis : route.role,
+      "review.axis": route.role === "lane" || route.role === "warm" ? route.axis : route.role,
       "review.requested_model": chain[0],
-      "review.fallback_models": chain.slice(1),
+      "review.fallback_models": routeFallbacks(chain, route),
     };
   },
 });

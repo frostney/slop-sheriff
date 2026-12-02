@@ -6,6 +6,7 @@ import {
   type ModelChain,
   type ReviewConfig,
 } from "../config/review-config";
+import type { LaneCheckpointState } from "../review/policy";
 import { isReviewAxis, type ReviewAxis } from "../review/axes";
 
 export const routingAttribute = "known_good_review_config";
@@ -25,9 +26,22 @@ const eveAgentCallerPrefix = [
 
 export type ReviewRoute =
   | { readonly role: "coordinator"; readonly attempt: number }
-  | { readonly role: "lane"; readonly axis: ReviewAxis; readonly attempt: number }
+  // `checkpoint` is the lane's checkpoint state as the application found it. Only
+  // this anchored envelope carries it; no text elsewhere in the message does.
+  | { readonly role: "lane"; readonly axis: ReviewAxis; readonly attempt: number; readonly checkpoint?: LaneCheckpointState }
+  // Sends the shared lane prefix to a lane's model and returns the minimal
+  // receipt its task names, so the lanes that follow read it from the prompt
+  // cache. `axis` names the lane whose model it warms.
+  | { readonly role: "warm"; readonly axis: ReviewAxis; readonly attempt: number }
   | { readonly role: "revalidation"; readonly attempt: number }
   | { readonly role: "scout"; readonly attempt: number };
+
+/** The text of the initial delegation: the first user message, without Eve's wrapper. */
+export function delegationText(messages: readonly ModelMessage[]): string {
+  const delegation = messages.find((message) => message.role === "user");
+  const text = delegation ? textFromMessage(delegation) : "";
+  return text.startsWith(eveAgentCallerPrefix) ? text.slice(eveAgentCallerPrefix.length) : text;
+}
 
 function textFromMessage(message: ModelMessage): string {
   if (typeof message.content === "string") {
@@ -56,11 +70,7 @@ function parseAttempt(value: unknown): number {
 export function parseSubagentRoute(messages: readonly ModelMessage[]): ReviewRoute {
   // Only the initial delegation owns routing. Later evidence and model output
   // can contain copied envelopes and must never change the lane or its model.
-  const delegation = messages.find((message) => message.role === "user");
-  const text = delegation ? textFromMessage(delegation) : "";
-  const callerMessage = text.startsWith(eveAgentCallerPrefix)
-    ? text.slice(eveAgentCallerPrefix.length)
-    : text;
+  const callerMessage = delegationText(messages);
   const encoded = routingPattern.exec(callerMessage)?.[1];
   if (!encoded) {
     throw new Error("Review subagent message is missing its routing envelope");
@@ -80,14 +90,20 @@ export function parseSubagentRoute(messages: readonly ModelMessage[]): ReviewRou
   if (role === "revalidation" || role === "scout") {
     return { role, attempt };
   }
-  if (role === "lane" && "axis" in parsed && typeof parsed.axis === "string") {
+  if ((role === "lane" || role === "warm") && "axis" in parsed && typeof parsed.axis === "string") {
     if (!isReviewAxis(parsed.axis)) {
       throw new Error(`Unknown review axis ${JSON.stringify(parsed.axis)}`);
     }
-    return { role, axis: parsed.axis, attempt };
+    if (role === "warm") return { role, axis: parsed.axis, attempt };
+    const checkpoint = "checkpoint" in parsed ? parsed.checkpoint : undefined;
+    if (checkpoint === undefined) return { role, axis: parsed.axis, attempt };
+    if (checkpoint !== "none" && checkpoint !== "in-progress" && checkpoint !== "complete") {
+      throw new Error("Review subagent routing checkpoint state is invalid");
+    }
+    return { role, axis: parsed.axis, attempt, checkpoint };
   }
   throw new Error(
-    "Review subagent routing role must be lane, revalidation, or scout",
+    "Review subagent routing role must be lane, warm, revalidation, or scout",
   );
 }
 
@@ -95,7 +111,7 @@ export function chainForRoute(
   config: ReviewConfig,
   route: ReviewRoute,
 ): ModelChain {
-  if (route.role === "lane") {
+  if (route.role === "lane" || route.role === "warm") {
     return modelsForAxis(config, route.axis);
   }
   if (route.role === "scout") {
@@ -105,6 +121,27 @@ export function chainForRoute(
     return config.agents.models;
   }
   return config.model;
+}
+
+/**
+ * The lane axes grouped by the primary model they call, in lane order. Warming
+ * one axis of a group sends the prefix every lane of that model shares.
+ */
+export function laneModelGroups(
+  config: ReviewConfig,
+  axes: readonly ReviewAxis[],
+): ReviewAxis[][] {
+  const groups = new Map<string, ReviewAxis[]>();
+  for (const axis of axes) {
+    const model = chainForRoute(config, { role: "warm", axis, attempt: 0 })[0] ?? "";
+    groups.set(model, [...(groups.get(model) ?? []), axis]);
+  }
+  return [...groups.values()];
+}
+
+/** The Gateway fallback models of a route's chain; a warm route sends none. */
+export function routeFallbacks(chain: ModelChain, route: ReviewRoute): string[] {
+  return route.role === "warm" ? [] : chain.slice(1);
 }
 
 export function selectRoutedModel(input: {
@@ -141,7 +178,9 @@ export function selectRoutedModel(input: {
   // Attempts count fresh checkpoint continuations. Gateway owns failover
   // within each invocation, independently of the number of evidence packets.
   const model = chain[0];
-  const fallbacks = chain.slice(1);
+  // Warming is best effort on the lane's own model; a fallback model would not
+  // hold the lane's prefix.
+  const fallbacks = routeFallbacks(chain, route);
   const gatewayOptions = {
     caching: "auto" as const,
     ...(fallbacks.length > 0 ? { models: fallbacks } : {}),

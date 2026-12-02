@@ -9,7 +9,7 @@ import {
 import { commonWorkFixture } from "./common-work-fixture";
 
 const identity = {
-  executionRevision: "review-evidence-v3" as const,
+  executionRevision: "review-evidence-v4" as const,
   repositoryId: "R_test",
   repositoryDatabaseId: 41,
   repository: "frostney/pascal-mcp-sdk",

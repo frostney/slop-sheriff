@@ -19,7 +19,8 @@ import {
 } from "../../src/review/evidence-bundle";
 import { githubAdapter } from "../../src/github/chat-adapter";
 import { publishAxisCheckpoint } from "../../src/github/publication";
-import { currentLaneCheckpointIdentity } from "../lib/review-evidence";
+import { currentLaneCheckpointIdentity, currentReviewEvidenceIdentity } from "../lib/review-evidence";
+import { readReviewEvidenceLedger } from "../../src/review/evidence-ledger";
 import { attestCheckpoint } from "../../src/review/checkpoint-attestation";
 import { reviewRouteState } from "../lib/review-route";
 
@@ -72,7 +73,7 @@ export const reviewLaneCheckpointInputSchema = z
 
 export default defineTool({
   description:
-    "Read or replace the compact schema-v3 checkpoint for one exact review axis. The application binds each checkpoint to the immutable evidence-ledger digest. A fresh lane continuation reads this first and reconciles it with the exact manifest. Write one checkpoint before returning complete or requesting a fresh continuation. Complete checkpoints preserve a strict typed terminal report; in-progress checkpoints preserve coverage, evidence-backed observations, remaining work, and limitations without raw tool history.",
+    "Read or replace the compact schema-v3 checkpoint for one exact review axis. The application binds each checkpoint to the immutable evidence-ledger digest. Read it only when the application says a checkpoint exists (a continuation, or a complete one to return). A fresh lane continuation reconciles it with the exact manifest. Write one checkpoint before returning: complete when every entry was delivered and reviewed, otherwise in-progress, and return incomplete to request a fresh continuation. Complete checkpoints preserve a strict typed terminal report; in-progress checkpoints preserve coverage, evidence-backed observations, remaining work, and limitations without raw tool history.",
   inputSchema: reviewLaneCheckpointInputSchema,
   async execute(input, ctx) {
     if (input.operation === "write") requireReviewLane(input.axis);
@@ -106,10 +107,13 @@ export default defineTool({
     if (input.checkpoint === null) {
       throw new Error("Checkpoint writes require checkpoint content");
     }
+    // Attempt-zero progress is the bundle's coverage, so the bundle must be the ledger's.
+    const ledger = await readReviewEvidenceLedger(sandbox, currentReviewEvidenceIdentity(ctx.session.auth.current));
     const progress = await readReviewEvidenceProgress(
       sandbox,
       manifest,
       input.axis,
+      ledger.components.laneBundleDigest,
     );
     validateLaneCheckpointEvidenceProgress(input.checkpoint, progress);
     const checkpoint = await writeLaneCheckpoint(

@@ -56,7 +56,8 @@ existing authored workflow maps trusted active axes one-to-one to Eve root
 copies, preserving their shared sandbox, signed checkpoints and bounded scout
 continuations. Core deduplication, claim/specification, engineering-quality
 and conditional discoverability coverage remains intact. A test-against-spec
-lane records explicit-requirement behavior through real interfaces; a writing
+lane traces explicit requirements through the shared source and marks every
+requirement that needs execution unverified; a writing
 lane activates for potentially authored prose, UI strings or comments.
 A conditional test-health lane inspects changed or affected tests as a frozen
 external contract: establish consumer expectations before the implementation,
@@ -66,15 +67,18 @@ implementation or changes tests to make observed behavior pass. Engineering
 quality retains its existing test-value coverage; spec testing judges product
 behavior, while test health judges the independence and reliability of tests.
 
-Eve resolves the model before the instructions for every model call. Every
-child gets the one shared child policy as its system prompt, and the routed
-dispatch message carries its exact application-authored task policy. The
+Eve resolves the model before the instructions for every model call. A lane or
+warm child gets the static lane policy as its system prompt, and a scout or
+revalidation child the investigating child policy; the routed dispatch message
+carries each child's exact application-authored task policy. The
 dynamic model binds a child's route from the routing envelope in that message,
 for model routing, review windows and tools only. Coordinator procedure never
 enters a child's system context. The deterministic runtime smoke imports the
 production resolver and verifies this lifecycle against the native mock model.
 
 Specialist packets preserve every manifest index and its coverage obligation.
+(On a first attempt the entries the lane's bundle delivers are not repeated in a
+packet; the same obligations arrive in the lane's first message instead.)
 Spec packets include potential specification patches and implementation
 metadata; omitted patches never establish behavioral success. Writing packets
 omit known binary/lock payloads while retaining explicit classification work.
@@ -85,8 +89,9 @@ Every completed specialist report classifies all manifest entries with
 passed, failed, unverified or out-of-scope evidence. Failed and unverified
 results remain in canonical probes and limitations through deterministic
 assembly. Core packets still include the complete classified review scope.
-The sixteen-dispatch limit includes new lanes and continuations; exhaustion
-fails closed without reducing coverage or silently raising the limit.
+The sixteen-dispatch limit includes new lanes, continuations and scouts, not the
+best-effort warm children; exhaustion fails closed without reducing coverage or
+silently raising the limit.
 
 After the root revalidates the exact PR
 head, an Eve `call.settled` hook performs one application-owned preparation
@@ -108,29 +113,87 @@ untrusted data and are never executed. Missing artifacts have one stable
 repository-owned disposition. Stale, mismatched, or unavailable
 application-owned evidence fails closed before lanes run.
 
-Every lane receives the same ledger digest with its bounded evidence packet
-instead of probing shared evidence again. Lanes page an integrity-checked
-manifest and bounded patch chunks instead of independently reconstructing the
-diff. Their checkpoints bind the ledger digest, while axis-specific source,
-history, test, and probe investigation remains available. Child routing
-envelopes contain an exact skill axis or the `revalidation` or `scout` role.
-Dynamic model routing maps these roles directly to trusted `agents`
-configuration.
+The same preparation phase writes one deterministic text bundle that every lane
+reads, and binds its SHA-256 in the ledger (execution revision
+`review-evidence-v4`; a ledger recorded under an older revision counts as absent
+and is prepared again). The bundle holds the common evidence and the core packet from the start
+of the manifest, the full head text of every changed non-binary file that is
+not generated or vendored, the unchanged non-test source files one relative
+import away from changed source (imported by it or importing it), and the
+unchanged tests that import changed or related source. Related files are chosen
+by import relationship alone, for JavaScript, TypeScript and Python; no file or
+line count ranks them. One total character budget, the packet's own, is charged
+for everything in the text (common evidence, packet, file wrappers and the
+omitted list) and filled in that order: packet, changed files, related source,
+related tests. A file that does not fit is listed by path as omitted (when even the list
+does not fit, it names what fits and counts the rest) and never truncated; a
+symlink is not a file here, and a changed file that is not valid UTF-8 text is omitted the same way,
+and an unreadable one fails preparation. The bundle also records which manifest
+entries it delivers, which is a lane's attempt-zero progress. Preparation runs
+in the credential-free sandbox like the rest of it.
+
+A lane's or warm child's system prompt is the static lane policy followed by that
+bundle, so the tools and system prompt are one byte-identical cached prefix
+across them. Each child session reads the bundle from the sandbox once, on its
+first evaluation, and keeps it in Eve's memo in parts that stay under Eve's
+per-result and per-evaluation memo limits. Scouts and revalidation children
+investigate on their own and keep the plain child policy without the bundle. The
+coordinator's instructions do not change. The dispatch message still carries the
+child's task policy. Lanes page the packet after the bundle through
+`read_review_evidence` only when the bundle did not cover every entry. Their
+checkpoints bind the ledger digest. Child routing envelopes contain an exact
+skill axis or the `warm`, `revalidation` or `scout` role. Dynamic model routing
+maps these roles directly to trusted `agents` configuration.
 
 AI Gateway receives the first model and its ordered `models` fallback array.
 The Gateway generation lookup records the actual model and provider that
 served the response, including when a fallback succeeded.
 
-Every active axis is a fresh invocation and every attempt-zero axis starts in
-one concurrent fan-out as soon as application-owned preparation completes.
-No axis waits for claim-and-specification or provider cache creation. Eve and
-AI Gateway may still cache stable prefixes automatically, but caching does not
-control scheduling. Every lane packet carries the same stable common-work
-identities and prepared results. Axis-specific investigation and continuation
-checkpoints remain independent. Prepared repository memory is advisory evidence
-that each axis must revalidate against the current pull request.
+Every active axis is a fresh invocation. When the workflow starts it dispatches
+one `warm` child for each distinct lane model that still has a lane to run. A
+warm child has its lane's model and options (without fallback models), the
+lanes' system prompt and bundle, and the lanes' receipt output schema, so Eve
+sends it the same tool list (the reply tool exists only with an output schema)
+and the request prefix matches. Its task is to return the smallest valid
+receipt at once, which the application discards and never treats as a lane
+receipt. A lane whose checkpoint is complete only returns its attestation and
+gets no bundle. Warming is best effort and
+outside the sixteen lane and scout dispatches: a failed warm child is logged and
+the lanes start regardless. Once every warm child has settled, every
+attempt-zero axis starts in one concurrent fan-out, and each lane reads the
+cache instead of racing to write it. A warm child can only reply: its approval
+window denies every gated tool, so it is not given a timer. Provider web
+search and Eve's catalog tools stay ungated, as for lanes. No axis waits for claim-and-specification. Prepared repository
+memory is advisory evidence that each axis must revalidate against the current
+pull request.
 
-Each lane writes one compact schema-v3 checkpoint before it returns. A complete
+A lane is static. Its evidence is in its system prompt, and it has no shell,
+file, web-fetch or delegation tool: the approval policy denies them from its
+first call, while `read_review_evidence` paging and `review_lane_checkpoint`
+stay. Provider-run `web_search` and Eve's catalog tools cannot be denied, and
+Eve's dynamic tool slot cannot hide only `web_search`, so the lane policy tells
+a lane not to use search or load skills. It thinks the
+review through, writes one checkpoint as its first tool call (complete, or
+in-progress when the bundle did not cover every entry), and returns the
+receipt. A specialist lane's first message also carries the obligations of the
+entries its bundle delivers. The policy asks for every candidate to be `staticOnly` and for specialist
+checks that need execution to be `unverified` (code does not enforce either), and churn comes from the prepared history with
+any file-level fallback disclosed. When the bundle did not cover every entry,
+the lane writes an in-progress checkpoint and a fresh continuation pages the
+rest. A lane asks for a scout only when a finding depends on a file the bundle
+lacks. Test lanes judge a test by its assertions, never by its name or
+comments.
+
+Before dispatching a lane's first attempt, the workflow reads that axis's
+checkpoint state and records it in the lane's routing envelope (the only place
+the application reads it from); a continuation always follows an in-progress
+checkpoint. The delegation also tells the lane. A lane reads its checkpoint only when one
+exists (complete, to return its attestation, or in progress, to continue), so
+completed work is not repeated and no call is wasted otherwise.
+
+Each lane writes one compact schema-v3 checkpoint before it returns. A lane's
+reviewed entries on its first attempt are the entries its bundle delivers,
+which the application knows; packet reads record progress for continuations. A complete
 checkpoint owns a strict typed terminal report of its scope, coverage, churn,
 probes, candidates, verified claims, and limitations, and prevents duplicate
 work; the authored `workflow` tool returns only completion receipts. Lane candidates contain
@@ -163,8 +226,10 @@ lane attests to the call that opened it and its axis and attempt tell
 dispatches apart. A native hook lock rejects competing active workflow runs
 for the same root.
 
-A lane's probe window closes after twelve model calls of its turn, and the
-coordinator's after sixteen in a full or delta review. Before each model call
+A lane is denied its shell, file, web-fetch, memory, delegation and head-verification tools
+from its first call; its remaining evidence window closes after twelve model
+calls of its turn, and the coordinator's after sixteen in a full or delta
+review. Before each model call
 the dynamic model records whether a window has closed, and the agent-wide
 approval policy then denies calls that would reach new material: the shell,
 file and web-fetch tools, evidence reads, memory and head verification, plus

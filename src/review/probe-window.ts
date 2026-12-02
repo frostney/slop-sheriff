@@ -1,3 +1,4 @@
+import { warmReply } from "./policy";
 export const reviewLaneProbeSteps = 12;
 export const coordinatorReviewSteps = 16;
 
@@ -29,7 +30,7 @@ function coordinatorReviewWindowClosed(input: {
 }
 
 /** Which review window has closed for the coming model call, if any. */
-export type ClosedReviewWindow = "lane" | "coordinator";
+export type ClosedReviewWindow = "lane" | "lane-static" | "warm" | "coordinator";
 
 export function closedReviewWindow(input: {
   readonly channelKind: string | undefined;
@@ -41,6 +42,11 @@ export function closedReviewWindow(input: {
 }): ClosedReviewWindow | null {
   if (coordinatorReviewWindowClosed(input)) return "coordinator";
   if (input.childRole === "lane" && reviewLaneProbeWindowClosed(input)) return "lane";
+  // A lane reads the evidence in its system prompt: it never has a shell, file
+  // or web tool, and keeps read_review_evidence to page entries the bundle lacks.
+  if (input.childRole === "lane") return "lane-static";
+  // A warm child only replies; every gated tool is denied from its first call.
+  if (input.childRole === "warm") return "warm";
   return null;
 }
 
@@ -75,10 +81,31 @@ export const ungatedTools: ReadonlySet<string> = new Set([
   "web_search",
 ]);
 
+/** What a lane's static evidence replaces: the repository workspace and the web. */
+const laneWorkspaceTools: ReadonlySet<string> = new Set(
+  [...inspectionTools].filter((name) => name !== "read_review_evidence"),
+);
+
 const closedWindows = {
+  warm: {
+    denied: new Set([
+      ...inspectionTools, "agent", "sleep", "workflow", "publish_review", "review_lane_checkpoint",
+      "assemble_review_report", "record_review_revalidation", "review_recovery",
+    ]),
+    reason: "This child only warms the shared prompt cache.",
+    requiredAction: warmReply,
+  },
+  "lane-static": {
+    // A lane delegates nothing: a nested child would have the tools it lacks.
+    denied: new Set([...laneWorkspaceTools, "agent", "publish_review"]),
+    reason:
+      "This lane reviews from the shared evidence in its system prompt and has no shell, file or web-fetch tools, and may not delegate. Do not retry them, and do not use web search.",
+    requiredAction:
+      "Review from the evidence, write one checkpoint with review_lane_checkpoint, then return the receipt. Request a scout only for a file the evidence lacks.",
+  },
   lane: {
     // A lane checkpoints and returns; publishing is the coordinator's.
-    denied: new Set([...inspectionTools, "publish_review"]),
+    denied: new Set([...inspectionTools, "agent", "publish_review"]),
     reason:
       "The deep-review probe window is complete. Do not inspect more material in this fresh context. A fresh continuation receives the next evidence packet when work remains.",
     requiredAction:

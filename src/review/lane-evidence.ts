@@ -50,6 +50,8 @@ export async function readLaneReviewEvidencePacket(
     axis,
     sessionId,
     checkpoint?.revision ?? 0,
+    // The ledger binds the bundle; paging continues after the entries it delivered.
+    ledger.components.laneBundleDigest,
   );
   return {
     ledgerDigest: ledger.digest,

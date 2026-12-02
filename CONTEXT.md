@@ -19,10 +19,11 @@ or act as a general-purpose GitHub assistant.
   `engineering-quality`, `test-against-spec`, conditional `discoverability`,
   conditional `test-health`, or conditional `writing-quality`. “Mode”,
   “perspective”, and arbitrary lane taxonomies are not synonyms for axes here.
-- **Test against specification:** observation of delivered behavior through a
-  real interface against explicit requirements, with each result recorded as
-  passed, failed, unverified, or out of scope. Source inspection alone cannot
-  establish a behavioral pass.
+- **Test against specification:** a static trace of explicit requirements
+  through the delivered source and tests in the shared evidence, with each
+  result recorded as passed, failed, unverified, or out of scope. A requirement
+  that needs execution is unverified; source inspection alone cannot establish a
+  behavioral pass.
 - **Writing quality:** the clarity, accuracy and usefulness of changed prose,
   UI strings and substantive comments. A finding identifies reader cost and a
   concrete remedy; writing patterns do not establish AI authorship.
@@ -46,6 +47,15 @@ or act as a general-purpose GitHub assistant.
   review identity. Its digest binds the patch bundle, capability inventory,
   exact-head Checks, artifact provenance, common probes, and each typed gap's
   owner and disposition. Every lane checkpoint records this digest.
+- **Shared lane bundle:** the one deterministic text, prepared with the
+  evidence ledger and bound to it by digest, that every lane and warm child
+  reads from its system prompt: common evidence, the core packet's first entries, head text of
+  changed non-binary files, unchanged source one import hop away, unchanged tests
+  importing them, and the omitted paths. The entries it delivers are a lane's
+  attempt-zero progress.
+- **Warm child:** a best-effort child with the `warm` route that sends the lanes'
+  shared prompt prefix to a lane model and returns the minimal receipt its task
+  names, so the lanes that follow read it from the prompt cache.
 - **Lane checkpoint:** a compact schema-v3 review-axis work packet containing
   coverage, reproduced observations, remaining work, and limitations. A
   complete checkpoint replaces those continuation fields with a strict typed

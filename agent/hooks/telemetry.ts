@@ -90,12 +90,13 @@ function executionRoute(channelKind: string | undefined): ReviewRoute {
 }
 
 function reviewAxis(route: ReviewRoute): string {
-  if (route.role === "lane") return route.axis;
+  if (route.role === "lane" || route.role === "warm") return route.axis;
   return route.role;
 }
 
 function reviewPhase(route: ReviewRoute): string {
   if (route.role === "lane") return "fresh-axes";
+  if (route.role === "warm") return "cache-warm";
   if (route.role === "revalidation") return "revalidation";
   if (route.role === "scout") return "axis-investigation";
   return "coordination";

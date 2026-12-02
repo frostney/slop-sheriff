@@ -79,7 +79,7 @@ export const readReviewEvidenceInputSchema = z
 
 export default defineTool({
   description:
-    "Read the application-prepared immutable evidence ledger. Every lane packet carries the same stable common-work identities, prepared repository memory and history, exact-head Check and artifact provenance, common probes, typed gaps, bounded included patches, and excluded generated, vendored, or binary metadata. Manifest and patch paging remain available to the coordinator. Use this instead of reconstructing shared evidence.",
+    "Read the application-prepared immutable evidence ledger. Every lane packet carries the same stable common-work identities, prepared repository memory and history, exact-head Check and artifact provenance, common probes, typed gaps, bounded included patches, and excluded generated, vendored, or binary metadata. Manifest and patch paging remain available to the coordinator. A lane's system prompt already carries the packet's first entries; its packet read delivers only the entries after them. Use this instead of reconstructing shared evidence.",
   inputSchema: readReviewEvidenceInputSchema,
   async execute(input, ctx) {
     if (input.operation === "packet" && input.axis) requireReviewLane(input.axis);
