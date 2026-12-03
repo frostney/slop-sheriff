@@ -37,4 +37,5 @@ jobs:
     with:
       skills-root: "."
       skills-cli-version: "1.5.23"
+      normalize-lock-hashes: true
       pr-branch: "automation/update-agent-skills"
