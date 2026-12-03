@@ -65,5 +65,13 @@ installed package boundary with the official deterministic mocks or evals and
 recorded production envelopes before any paid review. A paid review is final
 canary validation, not a debugging or contract-discovery step.
 
+Do not run Slop Sheriff reviews on this repository's own pull requests until a
+review costs a hundredth of the $5.70 that the review of #50 cost. Johannes,
+1 Dec 2026: "Don't run slop sheriff reviews on it's PRs until it's 100x
+cheaper!" Until then, a pull request here gets its review rounds from agent
+reviews only. Post no `@slop-sheriff` command that starts or resumes model
+work on it, such as `run full review` or a `continue` that resumes review
+stages. A paid canary review runs only when Johannes asks for it.
+
 Run `bun run check` before handing off a change. Update `.agent/HANDOFF.md` at
 the end of a substantial session.
