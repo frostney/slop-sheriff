@@ -75,3 +75,15 @@ stages. A paid canary review runs only when Johannes asks for it.
 
 Run `bun run check` before handing off a change. Update `.agent/HANDOFF.md` at
 the end of a substantial session.
+
+<!-- known-good-route:agents:begin -->
+
+## Agent skills
+
+Generated from the `metadata.agents-role` and `metadata.agents-text` of the skills installed in `.agents/skills`. Edit outside the `known-good-route:agents` markers only.
+
+Delivery (defaults, no `ORCHESTRATION.md`): entry points that develop, review, test or publish a change continue through `/deliver` to the `merged` endpoint. A defaulted setting gives way to a default stated in the person's standing global agent instructions.
+
+- Start with `/implement`: Develop an issue or idea until its requirements are verified.
+
+<!-- known-good-route:agents:end -->

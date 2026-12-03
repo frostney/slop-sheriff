@@ -1,6 +1,12 @@
 {
   "version": 1,
   "skills": {
+    "address-feedback": {
+      "source": "frostney/known-good-route",
+      "sourceType": "github",
+      "skillPath": "address-feedback/SKILL.md",
+      "computedHash": "1fc7428ca11979f4fbd1101245e582fbce2de9772586426c4858df10807bbd0d"
+    },
     "agent-writing": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
@@ -10,8 +16,8 @@
     "ai-sdk": {
       "source": "vercel/ai",
       "sourceType": "github",
-      "skillPath": "skills/use-ai-sdk/SKILL.md",
-      "computedHash": "da25c27a274ef2b71017c255f95a26350d2519765a75cb54ee1a37872b121dab"
+      "skillPath": "skills/ai-sdk/SKILL.md",
+      "computedHash": "d6910e7d8bb527d2823ba58b6225b304ae649c135fc7e43ec2d2152251c218db"
     },
     "bleeding-edge": {
       "source": "frostney/known-good-route",
@@ -83,7 +89,7 @@
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/grill-with-docs/SKILL.md",
-      "computedHash": "35e62aa423aaeab6a414bcac273f56dfb17802ef2334b41b6a3b00f28196c8cf"
+      "computedHash": "5a126118e77e6269ea41ee93366ccf557ba4271e7e411a364f6295e25a4762f2"
     },
     "grilling": {
       "source": "mattpocock/skills",
@@ -91,17 +97,11 @@
       "skillPath": "skills/productivity/grilling/SKILL.md",
       "computedHash": "a16b2f661db6caf310d7e02dd0d069e597cb888873e210e66f641eae715c5f23"
     },
-    "implement-idea": {
+    "implement": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
-      "skillPath": "implement-idea/SKILL.md",
-      "computedHash": "57ce5e9824d96c3e5eaf6c487b5729ceb39c850abe04e828cff5fd87b06100b5"
-    },
-    "implement-issue": {
-      "source": "frostney/known-good-route",
-      "sourceType": "github",
-      "skillPath": "implement-issue/SKILL.md",
-      "computedHash": "17ae42fbcc35f15ea4c4e7a3293f2eb16429e38f786d662a771044e99f2f4860"
+      "skillPath": "implement/SKILL.md",
+      "computedHash": "c3c967b1107790bbfe534a4811ed47b7e3c438524bd2e033ca36fef7f4e413c4"
     },
     "milestone-rush": {
       "source": "frostney/known-good-route",
@@ -114,12 +114,6 @@
       "sourceType": "github",
       "skillPath": "project-structure/SKILL.md",
       "computedHash": "86263a665f0f8c629dc4241bad18b074f5a876731b4804e1cf6746ad2ee50674"
-    },
-    "review-pr": {
-      "source": "frostney/known-good-route",
-      "sourceType": "github",
-      "skillPath": "review-pr/SKILL.md",
-      "computedHash": "bb24fd5746b255668c0f620baac818d2b03eb1ceb4c2e191df93f9025e22346b"
     },
     "roadmap-review": {
       "source": "frostney/known-good-route",
