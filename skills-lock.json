@@ -139,6 +139,12 @@
       "skillPath": "status-report/SKILL.md",
       "computedHash": "23d044dd5b6723d95e679369733048865451e820438b43b91de3bd12f879e2fe"
     },
+    "template-check": {
+      "source": "frostney/known-good-route",
+      "sourceType": "github",
+      "skillPath": "template-check/SKILL.md",
+      "computedHash": "78b7039fd81483e810c89f6afa09862118b368d890af38b6566f32094604440d"
+    },
     "test-against-spec": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
