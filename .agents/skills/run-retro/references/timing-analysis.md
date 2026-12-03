@@ -1,10 +1,19 @@
 # Lifecycle timing analysis
 
-Use available conversation, repository, forge, command, test-runner, browser,
-deployment, and Milestone Rush JSONL evidence. Coalesce the same event across
+Use available conversation, repository, issue, pull-request, command,
+test-runner, browser, deployment, and Milestone Rush JSONL evidence. Coalesce the same event across
 sources by stable identity, timestamp, head, and causal relationship while
 retaining provenance. Never manufacture missing start times, durations, usage,
 or causal links.
+
+For a Milestone Rush ledger, run the bundled one-shot `validate` and `summarize`
+commands from
+[`event-ledger.md`](../../milestone-rush/references/event-ledger.md) for the
+selected `runId` before reconstructing totals. Treat schema-v2 normalized
+counter totals and provenance as primary telemetry, then reconcile lifecycle
+and forge evidence. Schema-v1 counters are non-aggregatable, and missing
+baselines, resets, gaps, or unavailable host adapters are confidence limits,
+not invitations to recover primary totals from model prose.
 
 ## Canonical lifecycle
 
@@ -67,19 +76,18 @@ Build a dependency-aware timeline rather than adding durations blindly.
 
 For missing or contradictory span relationships, provide a range or mark the
 attribution unavailable. State whether each conclusion is ledger-backed,
-forge-reconciled, log-derived, or approximate.
+confirmed from issue or pull-request history, log-derived, or approximate.
 
 ## Retrospective de-duplication
 
 - **Work:** identify repeated investigations, questions, decisions, findings,
   remediation, reruns, and handoffs within the workstream.
-- **Evidence:** count one underlying event once when the ledger, forge, CI, and
-  logs expose it in multiple forms; retain all source references.
+- **Evidence:** count one underlying event once when the ledger, issue or
+  pull-request history, CI, and logs expose it in multiple forms; retain all source references.
 - **Output:** merge lessons with the same cause, impact, and proposed action;
   preserve provenance and reconcile conflicts.
 
-Implementation duplication may be reported when it directly caused workstream
-friction. Wider repository discovery belongs to `codebase-audit`. If the
-workstream already contains SEO, AI-assisted discovery, or other discoverability
-evidence, include its delivery impact; do not start a fresh discoverability
-audit from the retro.
+Report no-value context separately from delivery, process, and codebase
+findings so context cost does not become a vague substitute for a supported
+lesson. If the workstream already contains SEO, AI-assisted discovery, or other
+discoverability evidence, include its delivery impact.
